@@ -66,7 +66,7 @@ pub struct SymbolInfo {
 }
 
 /// Event kind enum representing all possible issue events
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum EventKind {
     IssueCreated {
         title: String,
@@ -123,7 +123,21 @@ pub enum EventKind {
         key: String,
         value: String,
     },
+    /// Set (or clear, with `None`) the issue's backlog rank key (LWW)
+    RankSet {
+        rank: Option<String>,
+    },
+    /// Set (or clear, with `None`) the issue's numeric score (LWW).
+    /// Scores are always finite; NaN and infinities are rejected on input.
+    ScoreSet {
+        score: Option<f64>,
+    },
 }
+
+// `ScoreSet` holds an `f64`, which is only `PartialEq`. Scores are validated
+// to be finite wherever events enter the system (CLI, CBOR decoding), so
+// equality is reflexive for every value that can actually occur.
+impl Eq for EventKind {}
 
 impl EventKind {
     /// Get the kind tag for CBOR encoding (from data-model.md)
@@ -143,6 +157,8 @@ impl EventKind {
             EventKind::DependencyRemoved { .. } => 12,
             EventKind::ContextUpdated { .. } => 13,
             EventKind::ProjectContextUpdated { .. } => 14,
+            EventKind::RankSet { .. } => 15,
+            EventKind::ScoreSet { .. } => 16,
         }
     }
 }
@@ -317,6 +333,8 @@ mod tests {
             .kind_tag(),
             14
         );
+        assert_eq!(EventKind::RankSet { rank: None }.kind_tag(), 15);
+        assert_eq!(EventKind::ScoreSet { score: None }.kind_tag(), 16);
     }
 
     #[test]

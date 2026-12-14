@@ -438,6 +438,36 @@ fn parse_event_kind(tag: u32, payload: Value) -> Result<EventKind, GitError> {
             let value = extract_string(&next_item(&mut iter, "value")?, "value")?;
             Ok(EventKind::ProjectContextUpdated { key, value })
         }
+        15 => {
+            // RankSet { rank }
+            if array.len() != 1 {
+                return Err(GitError::InvalidEvent(
+                    "RankSet expects 1 field".to_string(),
+                ));
+            }
+            let mut iter = array.into_iter();
+            let rank = extract_optional_string(&next_item(&mut iter, "rank")?, "rank")?;
+            Ok(EventKind::RankSet { rank })
+        }
+        16 => {
+            // ScoreSet { score }
+            if array.len() != 1 {
+                return Err(GitError::InvalidEvent(
+                    "ScoreSet expects 1 field".to_string(),
+                ));
+            }
+            let mut iter = array.into_iter();
+            let score = match next_item(&mut iter, "score")? {
+                Value::Null => None,
+                Value::Float(f) if f.is_finite() => Some(f),
+                _ => {
+                    return Err(GitError::InvalidEvent(
+                        "score must be a finite float or null".to_string(),
+                    ))
+                }
+            };
+            Ok(EventKind::ScoreSet { score })
+        }
         _ => Err(GitError::InvalidEvent(format!("Unknown kind tag: {}", tag))),
     }
 }
@@ -667,6 +697,16 @@ mod tests {
                 key: "framework".to_string(),
                 value: "actix-web".to_string(),
             }),
+            make_test_event(EventKind::RankSet {
+                rank: Some("Vk".to_string()),
+            }),
+            make_test_event(EventKind::RankSet { rank: None }),
+            make_test_event(EventKind::ScoreSet { score: Some(1.5) }),
+            make_test_event(EventKind::ScoreSet { score: Some(0.1) }),
+            make_test_event(EventKind::ScoreSet {
+                score: Some(-1234.5678e-9),
+            }),
+            make_test_event(EventKind::ScoreSet { score: None }),
         ];
 
         let chunk = encode_chunk(&events).unwrap();
@@ -677,6 +717,15 @@ mod tests {
             assert_eq!(orig.event_id, dec.event_id);
             assert_eq!(orig.kind, dec.kind);
         }
+    }
+
+    #[test]
+    fn test_chunk_rejects_non_finite_score() {
+        let event = make_test_event(EventKind::ScoreSet {
+            score: Some(f64::NAN),
+        });
+        let chunk = encode_chunk(std::slice::from_ref(&event)).unwrap();
+        assert!(decode_chunk(&chunk).is_err());
     }
 
     #[test]
