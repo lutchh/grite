@@ -43,6 +43,39 @@ pub async fn issue_create_async(
         .map_err(|e| GriteError::Internal(format!("task join error: {}", e)))?
 }
 
+/// Async: move one issue in the backlog.
+pub async fn issue_rank_async(
+    ctx: &GriteContext,
+    opts: IssueRankOptions,
+) -> Result<IssueRankResult, GriteError> {
+    let ctx = ctx.clone();
+    tokio::task::spawn_blocking(move || crate::issue::issue_rank(&ctx, &opts))
+        .await
+        .map_err(|e| GriteError::Internal(format!("task join error: {}", e)))?
+}
+
+/// Async: apply an order to a set of issues.
+pub async fn issue_rank_order_async(
+    ctx: &GriteContext,
+    opts: IssueRankOrderOptions,
+) -> Result<IssueRankResult, GriteError> {
+    let ctx = ctx.clone();
+    tokio::task::spawn_blocking(move || crate::issue::issue_rank_order(&ctx, &opts))
+        .await
+        .map_err(|e| GriteError::Internal(format!("task join error: {}", e)))?
+}
+
+/// Async: set or clear an issue's score.
+pub async fn issue_score_async(
+    ctx: &GriteContext,
+    opts: IssueScoreOptions,
+) -> Result<IssueScoreResult, GriteError> {
+    let ctx = ctx.clone();
+    tokio::task::spawn_blocking(move || crate::issue::issue_score(&ctx, &opts))
+        .await
+        .map_err(|e| GriteError::Internal(format!("task join error: {}", e)))?
+}
+
 /// Async: list issues.
 pub async fn issue_list_async(
     ctx: &GriteContext,

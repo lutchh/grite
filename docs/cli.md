@@ -16,7 +16,7 @@
 - `grite actor use <id>`
 - `grite issue create --title ... --body ... --label ...`
 - `grite issue update <id> [--title ...] [--body ...]`
-- `grite issue list --state open --label bug --json`
+- `grite issue list --state open --label bug [--sort created|rank] --json`
 - `grite issue show <id> --json`
 - `grite issue comment <id> --body ...`
 - `grite issue close <id>`
@@ -31,6 +31,9 @@
 - `grite issue dep remove <id> --target <id> --type ...`
 - `grite issue dep list <id> [--reverse]`
 - `grite issue dep topo [--state open] [--label ...]`
+- `grite issue rank <id> --top|--bottom|--before <id>|--after <id>|--clear`
+- `grite issue rank --order <id1>,<id2>,...`
+- `grite issue score <id> <value>` or `grite issue score <id> --clear`
 - `grite context index [--path ...] [--pattern "*.rs"] [--force]`
 - `grite context query <query>`
 - `grite context show <path>`
@@ -214,6 +217,31 @@ grite issue dep topo --state open --label sprint-1
 **Cycle detection:** Adding a `blocks` or `depends_on` edge that would create a cycle is rejected at command time. The `related_to` type has no acyclicity constraint.
 
 **CRDT notes:** Dependencies are an add/remove set (commutative). Concurrent add+remove of the same edge: add wins. Cycle detection is local validation; concurrent conflicting edges are accepted by the CRDT but flagged by `grite doctor`.
+
+## Ranking and Scores
+
+A backlog order and a numeric score per issue, for example written back by an external ranking tool. See [Ranking](ranking.md) for the design.
+
+```bash
+# Move one issue
+grite issue rank <id> --top
+grite issue rank <id> --bottom
+grite issue rank <id> --before <other_id>
+grite issue rank <id> --after <other_id>
+grite issue rank <id> --clear
+
+# Apply an order (highest priority first) to a set of issues; only they move
+grite issue rank --order <id1>,<id2>,<id3>
+
+# Set or clear a score
+grite issue score <id> 0.75
+grite issue score <id> --clear
+
+# List in backlog order (ranked first, then unranked by creation)
+grite issue list --sort rank --json
+```
+
+**CRDT notes:** Rank and score are last-writer-wins registers, like title and state. Moving an issue writes a new key for that issue only, so concurrent moves of different issues never conflict.
 
 ## Context Store
 

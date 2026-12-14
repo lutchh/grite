@@ -38,6 +38,8 @@ pub enum EventKind {
   DependencyRemoved { target: IssueId, dep_type: DependencyType },
   ContextUpdated { path: String, language: String, symbols: Vec<SymbolInfo>, summary: String, content_hash: [u8; 32] },
   ProjectContextUpdated { key: String, value: String },
+  RankSet { rank: Option<String> },
+  ScoreSet { score: Option<f64> },
 }
 
 pub struct Event {
@@ -163,6 +165,8 @@ The hash input is the following array (no maps):
 12: DependencyRemoved      => [target_bytes, dep_type_str]
 13: ContextUpdated         => [path, language, sorted_symbols_array, summary, content_hash_bytes]
 14: ProjectContextUpdated  => [key, value]
+15: RankSet                => [rank_opt]
+16: ScoreSet               => [score_opt]
 ```
 
 ### IssueState Encoding
@@ -178,6 +182,7 @@ The hash input is the following array (no maps):
 - Arrays are encoded in order
 - Strings are UTF-8 as provided
 - For hashing only, `labels` in `IssueCreated` are sorted lexicographically
+- `score` in `ScoreSet` is a finite float in preferred serialization: the shortest of half, single or double precision that represents the value exactly. `-0.0` is written as `0.0`; NaN and infinities are invalid
 - `sig` is **not** included in the hash; it signs the `event_id`
 
 ## Signing and Verification
@@ -216,6 +221,8 @@ Configurable in repo config:
 | Title | Last-writer-wins by `(ts, actor, event_id)` |
 | Body | Last-writer-wins by `(ts, actor, event_id)` |
 | State | Last-writer-wins by `(ts, actor, event_id)` |
+| Rank | Last-writer-wins by `(ts, actor, event_id)` (see [Ranking](ranking.md)) |
+| Score | Last-writer-wins by `(ts, actor, event_id)` |
 | Labels | Add/remove set (commutative) |
 | Assignees | Add/remove set (commutative) |
 | Dependencies | Add/remove set (commutative) |

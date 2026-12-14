@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Backlog ranking: `RankSet` events carry a fractional rank key per issue
+  (last-writer-wins). New `grite issue rank <id>
+  --top|--bottom|--before|--after|--clear` and `grite issue rank --order
+  <ids>`, which applies an order to a set of issues with the minimal number
+  of moves. See `docs/ranking.md`.
+- Issue scores: `ScoreSet` events and `grite issue score <id> <value>|--clear`.
+- `grite issue list --sort created|rank`; issue JSON (list, show, export) now
+  includes `rank` and `score`.
+- Rank and score commands run through the shared executor
+  (`libgrite_cli::exec`), so they behave identically locally and through the
+  daemon (including `--lock`, lock-policy checks and event signing), and
+  `RankSet`/`ScoreSet` events are merged by `grite sync` like any other event.
+- `libgrite-core::rank` (key generation and move planning) and `libgrite-cli`
+  `issue_rank`, `issue_rank_order`, `issue_score`.
+
 ### Fixed
 - `grite sync --pull` now applies pulled events to the local view. Previously
   the WAL ref moved but `issue list`/`show` never showed remote events until a
@@ -31,15 +47,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and its event predates the issue's `IssueCreated`.
 
 ### Changed
-- IPC schema version 2: responses carry the CLI data payload, error report
-  and warnings; payloads mirror CLI flags. Stop a daemon started by an older
-  `grite` after upgrading (`grite daemon stop`).
+- IPC schema version 3. Version 2: responses carry the CLI data payload,
+  error report and warnings; payloads mirror CLI flags. Version 3: new
+  `IssueRank`, `IssueRankOrder` and `IssueScore` commands and `sort` on
+  `IssueList`. Stop a daemon started by an older `grite` after upgrading
+  (`grite daemon stop`).
 - Sync JSON output gained `events_applied`, `wal_head`, `push_attempts` and
   related fields (see `docs/cli-json.md`).
 - `grite issue dep add|remove|list` accept unique ID prefixes like other
   issue commands, and report full IDs.
 - Keys in `--json` output objects are now sorted alphabetically (the same in
   local and daemon mode).
+- WAL chunks may contain kind tags 15 (`RankSet`) and 16 (`ScoreSet`). Older
+  releases cannot decode them, so upgrade all clients of a repository before
+  ranking or scoring issues.
 
 ## [0.5.1] - 2026-05-04
 

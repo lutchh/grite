@@ -201,3 +201,156 @@ fn fresh_clone_catches_up() {
     assert_eq!(data["events_applied"], 2, "{}", data);
     assert_converged(&f);
 }
+
+/// `issue list --sort rank --json` reduced to `(issue_id, rank, score)`.
+fn backlog(repo: &Repo) -> Vec<(String, serde_json::Value, serde_json::Value)> {
+    let list = repo.ok(&["issue", "list", "--sort", "rank"]);
+    list["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| {
+            (
+                i["issue_id"].as_str().unwrap().to_string(),
+                i["rank"].clone(),
+                i["score"].clone(),
+            )
+        })
+        .collect()
+}
+
+fn ids(backlog: &[(String, serde_json::Value, serde_json::Value)]) -> Vec<String> {
+    backlog.iter().map(|(id, _, _)| id.clone()).collect()
+}
+
+/// RankSet and ScoreSet events written on different clones are merged by
+/// sync, and both clones end up with the same backlog order and scores.
+#[test]
+fn rank_on_one_clone_and_score_on_other_converge() {
+    let f = fixture();
+    let x = f.a.create_issue("x", &[]);
+    let y = f.a.create_issue("y", &[]);
+    let z = f.a.create_issue("z", &[]);
+    f.a.ok(&["sync"]);
+    f.b.ok(&["sync"]);
+
+    // Concurrently: A orders the backlog, B scores two issues.
+    f.a.ok(&["issue", "rank", "--order", &format!("{},{},{}", z, x, y)]);
+    f.b.ok(&["issue", "score", &x, "0.5"]);
+    f.b.ok(&["issue", "score", &z, "-2"]);
+
+    f.b.ok(&["sync"]);
+    let data = f.a.ok(&["sync"]);
+    assert_eq!(
+        data["events_applied"], 2,
+        "A did not apply B's scores: {}",
+        data
+    );
+    let data = f.b.ok(&["sync"]);
+    assert_eq!(
+        data["events_applied"], 3,
+        "B did not apply A's ranks: {}",
+        data
+    );
+
+    assert_converged(&f);
+    let backlog_a = backlog(&f.a);
+    assert_eq!(backlog_a, backlog(&f.b), "clones disagree on the backlog");
+    assert_eq!(ids(&backlog_a), vec![z.clone(), x.clone(), y.clone()]);
+    assert!(backlog_a.iter().all(|(_, rank, _)| rank.is_string()));
+    let scores: Vec<_> = backlog_a.iter().map(|(_, _, s)| s.clone()).collect();
+    assert_eq!(
+        scores,
+        vec![
+            serde_json::json!(-2.0),
+            serde_json::json!(0.5),
+            serde_json::Value::Null
+        ]
+    );
+
+    // The full JSON list output is identical on both clones.
+    for args in [
+        &["issue", "list", "--sort", "rank"][..],
+        &["issue", "show", &x][..],
+    ] {
+        assert_eq!(f.a.ok(args), f.b.ok(args), "{:?} differs", args);
+    }
+}
+
+/// Both clones move the same issue concurrently. The register is
+/// last-writer-wins, so after sync both clones agree on one of the two
+/// positions, and on the order of every other issue.
+#[test]
+fn concurrent_rank_of_same_issue_converges() {
+    let f = fixture();
+    let w = f.a.create_issue("w", &[]);
+    let x = f.a.create_issue("x", &[]);
+    let y = f.a.create_issue("y", &[]);
+    let z = f.a.create_issue("z", &[]);
+    f.a.ok(&[
+        "issue",
+        "rank",
+        "--order",
+        &format!("{},{},{},{}", w, x, y, z),
+    ]);
+    f.a.ok(&["sync"]);
+    f.b.ok(&["sync"]);
+    assert_eq!(backlog(&f.a), backlog(&f.b));
+
+    // Round 1: the same issue goes to different places.
+    let moved_a = f.a.ok(&["issue", "rank", &z, "--top"]);
+    let moved_b = f.b.ok(&["issue", "rank", &z, "--after", &w]);
+    let key_a = moved_a["moved"][0]["rank"].clone();
+    let key_b = moved_b["moved"][0]["rank"].clone();
+    assert!(key_a.is_string() && key_b.is_string());
+    assert_ne!(key_a, key_b);
+
+    f.a.ok(&["sync"]);
+    f.b.ok(&["sync"]);
+    f.a.ok(&["sync"]);
+    assert_converged(&f);
+    let after = backlog(&f.a);
+    assert_eq!(after, backlog(&f.b), "clones disagree after round 1");
+    let z_rank = &after.iter().find(|(id, _, _)| *id == z).unwrap().1;
+    assert!(
+        *z_rank == key_a || *z_rank == key_b,
+        "z has neither clone's key: {}",
+        z_rank
+    );
+    let expected = if *z_rank == key_a {
+        vec![z.clone(), w.clone(), x.clone(), y.clone()]
+    } else {
+        vec![w.clone(), z.clone(), x.clone(), y.clone()]
+    };
+    assert_eq!(ids(&after), expected);
+
+    // Round 2: one clone clears the issue's rank while the other moves it,
+    // and different issues are sent to the top on each side (their new
+    // keys may collide; the issue id breaks the tie identically).
+    f.a.ok(&["issue", "rank", &z, "--clear"]);
+    f.a.ok(&["issue", "rank", &x, "--top"]);
+    f.b.ok(&["issue", "rank", &z, "--bottom"]);
+    f.b.ok(&["issue", "rank", &y, "--top"]);
+
+    f.b.ok(&["sync"]);
+    f.a.ok(&["sync"]);
+    f.b.ok(&["sync"]);
+    assert_converged(&f);
+    let after = backlog(&f.a);
+    assert_eq!(after, backlog(&f.b), "clones disagree after round 2");
+    assert_eq!(after.len(), 4);
+
+    // Ranking again on the merged state works and stays converged.
+    f.b.ok(&[
+        "issue",
+        "rank",
+        "--order",
+        &format!("{},{},{},{}", y, x, w, z),
+    ]);
+    f.b.ok(&["sync"]);
+    f.a.ok(&["sync"]);
+    assert_converged(&f);
+    let after = backlog(&f.a);
+    assert_eq!(after, backlog(&f.b));
+    assert_eq!(ids(&after), vec![y, x, w, z]);
+}

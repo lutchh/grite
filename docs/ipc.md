@@ -7,12 +7,15 @@ provided for readability; actual bytes are `rkyv`.
 
 ## Versioning
 
-- `ipc_schema_version`: starts at `1` and increments on breaking changes. The current version is `2`.
+- `ipc_schema_version`: starts at `1` and increments on breaking changes. The current version is `3`.
 - Requests and responses must include the same version.
 - Version 2: responses carry the CLI `data` payload verbatim, error reports
   (code, message, suggestions, exit code) and warnings; command payloads
   mirror the CLI flags (for example `lock`). After upgrading, stop a daemon
   started by an older `grite` (`grite daemon stop`).
+- Version 3 added `IssueRank`, `IssueRankOrder`, `IssueScore` and the `sort`
+  field of `IssueList`. These change the archived layout of the command
+  enum, so a version 2 daemon cannot serve a version 3 client.
 
 ## Common envelope
 
@@ -20,7 +23,7 @@ provided for readability; actual bytes are `rkyv`.
 
 ```json
 {
-  "ipc_schema_version": 2,
+  "ipc_schema_version": 3,
   "request_id": "uuid",
   "repo_root": "/path/to/repo",
   "actor_id": "<hex-16-bytes>",
@@ -33,7 +36,7 @@ provided for readability; actual bytes are `rkyv`.
 
 ```json
 {
-  "ipc_schema_version": 2,
+  "ipc_schema_version": 3,
   "request_id": "uuid",
   "ok": true,
   "data": "{ ...JSON-encoded data payload... }",
@@ -49,7 +52,7 @@ Errors:
 
 ```json
 {
-  "ipc_schema_version": 2,
+  "ipc_schema_version": 3,
   "request_id": "uuid",
   "ok": false,
   "error": {
@@ -90,7 +93,7 @@ in `docs/cli-json.md`.
 `IssueList` request payload:
 
 ```json
-{ "IssueList": { "state": "open", "label": "bug" } }
+{ "IssueList": { "state": "open", "label": "bug", "sort": "rank" } }
 ```
 
 `IssueLabel` request payload (`remove: true` for `label remove`):
@@ -98,6 +101,18 @@ in `docs/cli-json.md`.
 ```json
 { "IssueLabel": { "issue_id": "...", "label": "bug", "remove": false, "lock": false } }
 ```
+
+`IssueRank`, `IssueRankOrder` and `IssueScore` request payloads:
+
+```json
+{ "IssueRank": { "issue_id": "...", "position": "before", "target": "...", "lock": false } }
+{ "IssueRankOrder": { "issue_ids": ["...", "..."] } }
+{ "IssueScore": { "issue_id": "...", "score": 0.75, "lock": false } }
+```
+
+`position` is one of `top`, `bottom`, `before`, `after` or `clear`; `target`
+is set only for `before` and `after`. A `null` score clears it. `lock` is
+`--lock` (`IssueRankOrder` has none: `--order` does not take `--lock`).
 
 `Sync` request payload:
 

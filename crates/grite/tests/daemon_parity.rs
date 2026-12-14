@@ -133,6 +133,11 @@ fn setup() -> Setup {
         "issue", "dep", "add", &i3, "--target", &i1, "--type", "blocks",
     ]);
     repo.ok(&["issue", "close", &i3]);
+    // Only i3 is ranked: the write round ranks i1 (local) and i2 (daemon)
+    // from the same starting backlog and clears them again, so both get
+    // the same keys.
+    repo.ok(&["issue", "rank", &i3, "--top"]);
+    repo.ok(&["issue", "score", &i3, "1.5"]);
     repo.ok(&["sync"]);
     Setup {
         _tmp: tmp,
@@ -147,6 +152,7 @@ fn read_and_error_cases(s: &Setup) -> Vec<Vec<String>> {
     let (i1, i3) = (s.i1.as_str(), s.i3.as_str());
     let missing = "0123456789abcdef0123456789abcdef";
     let sha = "a".repeat(64);
+    let order_dup = format!("{},{}", i1, i1);
     let cases: Vec<Vec<&str>> = vec![
         // Success: reads.
         vec!["issue", "list"],
@@ -200,6 +206,18 @@ fn read_and_error_cases(s: &Setup) -> Vec<Vec<String>> {
         ],
         vec!["export", "--format", "json", "--since", "notanumber"],
         vec!["sync", "--remote", "no-such-remote"],
+        // Rank and score: reads.
+        vec!["issue", "list", "--sort", "rank"],
+        vec!["issue", "list", "--sort", "rank", "--state", "open"],
+        vec!["issue", "list", "--sort", "created"],
+        vec!["issue", "show", i3],
+        // Rank and score: errors.
+        vec!["issue", "rank", missing, "--top"],
+        vec!["issue", "rank", i1, "--before", i1],
+        vec!["issue", "rank", i1, "--after", missing],
+        vec!["issue", "rank", "--order", &order_dup],
+        vec!["issue", "score", missing, "1"],
+        vec!["issue", "score", i1, "nan"],
     ];
     cases
         .into_iter()
@@ -209,6 +227,7 @@ fn read_and_error_cases(s: &Setup) -> Vec<Vec<String>> {
 
 fn write_cases(target: &str, other: &str) -> Vec<Vec<String>> {
     let sha = "b".repeat(64);
+    let order = format!("{},{}", other, target);
     let cases: Vec<Vec<&str>> = vec![
         vec!["issue", "create", "--title", "new", "--label", "x"],
         vec!["issue", "update", target, "--title", "renamed"],
@@ -263,6 +282,18 @@ fn write_cases(target: &str, other: &str) -> Vec<Vec<String>> {
             "related_to",
         ],
         vec!["issue", "show", target],
+        vec!["issue", "score", target, "0.75"],
+        vec!["issue", "score", target, "-1e-3", "--lock"],
+        vec!["issue", "score", target, "--clear"],
+        vec!["issue", "rank", target, "--top"],
+        vec!["issue", "rank", target, "--after", other],
+        vec!["issue", "rank", target, "--before", other, "--lock"],
+        vec!["issue", "rank", target, "--before", other],
+        vec!["issue", "rank", target, "--clear"],
+        vec!["issue", "rank", "--order", &order],
+        vec!["issue", "rank", target, "--bottom"],
+        vec!["issue", "rank", target, "--clear"],
+        vec!["issue", "rank", target, "--clear"],
         vec!["sync"],
     ];
     cases
@@ -346,6 +377,13 @@ fn local_and_daemon_envelopes_are_identical() {
             (Some(3), "not_found".to_string()),
             (Some(2), "invalid_args".to_string()),
             (Some(3), "not_found".to_string()),
+            // rank / score
+            (Some(3), "not_found".to_string()),
+            (Some(2), "invalid_args".to_string()),
+            (Some(3), "not_found".to_string()),
+            (Some(2), "invalid_args".to_string()),
+            (Some(3), "not_found".to_string()),
+            (Some(2), "invalid_args".to_string()),
         ]
     );
 

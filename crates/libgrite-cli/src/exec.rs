@@ -12,14 +12,16 @@
 //! match arm here to work identically in both modes.
 
 use std::path::Path;
+use std::sync::Mutex;
 
 use libgrite_core::{
     config::{load_repo_config, load_signing_key, repo_sled_path},
     export::{export_json, export_markdown, ExportSince, IssueSummaryJson},
     hash::compute_event_id,
     lock::{LockCheckResult, LockPolicy},
+    rank::{plan_request, validate_score, RankOutput, RankRequest, ScoreOutput},
     signing::SigningKeyPair,
-    store::IssueFilter,
+    store::{IssueFilter, IssueSort},
     types::event::{DependencyType, Event, EventKind, IssueState},
     types::ids::{generate_issue_id, hex_to_id, id_to_hex, ActorId, IssueId},
     GriteError, GriteStore,
@@ -103,6 +105,12 @@ fn projected<T>(
     let value = result?;
     Ok((value, applied?))
 }
+
+/// Serializes rank commands within a process. Planning reads every issue's
+/// rank and then writes new keys; the daemon runs commands concurrently, and
+/// two interleaved plans could hand out the same key. (A local run already
+/// holds the store lock for the whole command.)
+static RANK_PLANNING: Mutex<()> = Mutex::new(());
 
 fn current_ts() -> u64 {
     std::time::SystemTime::now()
@@ -402,11 +410,22 @@ impl<'a> Executor<'a> {
     /// Persist an event in the store and the WAL. A WAL failure is a
     /// warning: the event is safe in the store.
     fn persist(&mut self, event: &Event) -> Result<Option<String>, GriteError> {
+        self.persist_all(std::slice::from_ref(event))
+    }
+
+    /// Persist events in the store and append them to the WAL as a single
+    /// commit. An empty slice writes nothing and returns no WAL head.
+    fn persist_all(&mut self, events: &[Event]) -> Result<Option<String>, GriteError> {
+        if events.is_empty() {
+            return Ok(None);
+        }
         let wal = self.open_wal()?;
         let actor = self.actor()?;
-        self.store().insert_event(event)?;
+        for event in events {
+            self.store().insert_event(event)?;
+        }
         self.store().flush()?;
-        match wal.append(&actor, std::slice::from_ref(event)) {
+        match wal.append(&actor, events) {
             Ok(oid) => Ok(Some(oid.to_string())),
             Err(e) => {
                 self.warnings
@@ -491,7 +510,12 @@ impl<'a> Executor<'a> {
                 })
             }
 
-            IpcCommand::IssueList { state, label } => {
+            IpcCommand::IssueList { state, label, sort } => {
+                let sort = sort
+                    .as_deref()
+                    .map(IssueSort::parse)
+                    .transpose()?
+                    .unwrap_or_default();
                 let filter = IssueFilter {
                     state: state.as_ref().map(|s| match s.to_lowercase().as_str() {
                         "closed" => IssueState::Closed,
@@ -499,7 +523,7 @@ impl<'a> Executor<'a> {
                     }),
                     label: label.clone(),
                 };
-                let issues = self.store().list_issues(&filter)?;
+                let issues = self.store().list_issues_sorted(&filter, sort)?;
                 to_data(IssueListOutput {
                     total: issues.len(),
                     issues: issues.iter().map(IssueSummaryJson::from).collect(),
@@ -620,6 +644,48 @@ impl<'a> Executor<'a> {
                     mime: mime.clone(),
                 })
             }),
+
+            IpcCommand::IssueRank {
+                issue_id,
+                position,
+                target,
+                lock,
+            } => {
+                let _guard = self.issue_lock(issue_id, *lock)?;
+                let issue = self.store().resolve_issue_id(issue_id)?;
+                let target = target
+                    .as_deref()
+                    .map(|t| self.store().resolve_issue_id(t))
+                    .transpose()?;
+                let request = RankRequest::from_position(issue, position, target)?;
+                self.rank(&request)
+            }
+
+            IpcCommand::IssueRankOrder { issue_ids } => {
+                let mut ids = Vec::with_capacity(issue_ids.len());
+                for raw in issue_ids {
+                    let raw = raw.trim();
+                    self.check_lock(&format!("issue:{}", raw))?;
+                    ids.push(self.store().resolve_issue_id(raw)?);
+                }
+                self.rank(&RankRequest::Order(ids))
+            }
+
+            IpcCommand::IssueScore {
+                issue_id,
+                score,
+                lock,
+            } => {
+                let score = score.map(validate_score).transpose()?;
+                let (issue_id, event, wal_head) =
+                    self.issue_write(issue_id, *lock, || Ok(EventKind::ScoreSet { score }))?;
+                to_data(ScoreOutput {
+                    issue_id: id_to_hex(&issue_id),
+                    event_id: id_to_hex(&event.event_id),
+                    score,
+                    wal_head,
+                })
+            }
 
             IpcCommand::IssueDepAdd {
                 issue_id,
@@ -755,6 +821,27 @@ impl<'a> Executor<'a> {
                 "daemon control commands are handled by the daemon supervisor".to_string(),
             )),
         }
+    }
+
+    /// Plan a rank request and write its `RankSet` events in one WAL commit.
+    fn rank(&mut self, request: &RankRequest) -> Result<Value, GriteError> {
+        let _planning = RANK_PLANNING.lock().unwrap_or_else(|e| e.into_inner());
+        let changes = plan_request(&self.store().rank_entries()?, request)?;
+        let actor = self.actor()?;
+        let ts = current_ts();
+        let events: Vec<Event> = changes
+            .iter()
+            .map(|c| {
+                let kind = EventKind::RankSet {
+                    rank: c.rank.clone(),
+                };
+                let event_id = compute_event_id(&c.issue_id, &actor, ts, None, &kind);
+                self.sign(Event::new(event_id, c.issue_id, actor, ts, None, kind))
+            })
+            .collect();
+        let event_ids = events.iter().map(|e| id_to_hex(&e.event_id)).collect();
+        let wal_head = self.persist_all(&events)?;
+        to_data(RankOutput::new(&changes, event_ids, wal_head))
     }
 
     fn dep_change(

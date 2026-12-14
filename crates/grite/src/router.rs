@@ -168,9 +168,10 @@ fn issue_to_ipc(cmd: &crate::cli::IssueCommand) -> IpcCommand {
             body: body.clone(),
             labels: label.clone(),
         },
-        IssueCommand::List { state, label } => IpcCommand::IssueList {
+        IssueCommand::List { state, label, sort } => IpcCommand::IssueList {
             state: state.clone(),
             label: label.clone(),
+            sort: sort.clone(),
         },
         IssueCommand::Show { id } => IpcCommand::IssueShow {
             issue_id: id.clone(),
@@ -256,6 +257,47 @@ fn issue_to_ipc(cmd: &crate::cli::IssueCommand) -> IpcCommand {
             },
         },
         IssueCommand::Dep { cmd: dep_cmd } => dep_to_ipc(dep_cmd),
+        IssueCommand::Rank {
+            id,
+            before,
+            after,
+            top,
+            bottom,
+            clear,
+            order,
+            lock,
+        } => {
+            if !order.is_empty() {
+                return IpcCommand::IssueRankOrder {
+                    issue_ids: order.clone(),
+                };
+            }
+            let (position, target) = if let Some(t) = before {
+                ("before", Some(t.clone()))
+            } else if let Some(t) = after {
+                ("after", Some(t.clone()))
+            } else if *top {
+                ("top", None)
+            } else if *bottom {
+                ("bottom", None)
+            } else {
+                debug_assert!(*clear, "clap requires one position");
+                ("clear", None)
+            };
+            IpcCommand::IssueRank {
+                issue_id: id.clone().unwrap_or_default(),
+                position: position.to_string(),
+                target,
+                lock: *lock,
+            }
+        }
+        IssueCommand::Score {
+            id, value, lock, ..
+        } => IpcCommand::IssueScore {
+            issue_id: id.clone(),
+            score: *value,
+            lock: *lock,
+        },
     }
 }
 

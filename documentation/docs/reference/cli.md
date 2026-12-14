@@ -117,13 +117,14 @@ grite issue create --title <title> [--body <body>] [--label <label>]...
 List issues.
 
 ```bash
-grite issue list [--state <state>] [--label <label>]... [--json]
+grite issue list [--state <state>] [--label <label>]... [--sort created|rank] [--json]
 ```
 
 | Flag | Description |
 |------|-------------|
 | `--state <state>` | Filter by state: `open`, `closed` |
 | `--label <label>` | Filter by label (can repeat) |
+| `--sort <order>` | `created` (default) or `rank`: ranked issues in backlog order, then unranked ones by creation |
 
 #### grite issue show
 
@@ -252,6 +253,36 @@ grite issue dep topo [--state <state>] [--label <label>]
 |------|-------------|
 | `--state <state>` | Filter by state: `open`, `closed` |
 | `--label <label>` | Filter by label |
+
+#### grite issue rank
+
+Set an issue's backlog position, or apply an order to a set of issues.
+
+```bash
+grite issue rank <id> --top | --bottom | --before <id> | --after <id> | --clear
+grite issue rank --order <id1>,<id2>,...
+```
+
+| Flag | Description |
+|------|-------------|
+| `--top` / `--bottom` | Move to the top or bottom of the ranked backlog |
+| `--before <id>` / `--after <id>` | Place directly before or after another issue |
+| `--clear` | Remove the rank; the issue sorts with unranked issues |
+| `--order <ids>` | Comma-separated IDs, highest priority first. Only these issues move, relative to each other, with the fewest moves |
+| `--lock` | Acquire lock before operation (not with `--order`) |
+
+Only the moved issue gets a new rank key, so concurrent moves merge cleanly. See the design notes in `docs/ranking.md`.
+
+#### grite issue score
+
+Set or clear an issue's numeric score.
+
+```bash
+grite issue score <id> <value>
+grite issue score <id> --clear
+```
+
+The value is any finite number (for example `0.75`, `-2`, `1e-3`).
 
 ---
 

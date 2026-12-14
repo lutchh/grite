@@ -1,7 +1,7 @@
 use libgrite_core::{
     hash::compute_event_id,
     lock::LockCheckResult,
-    store::IssueFilter,
+    store::{IssueFilter, IssueSort},
     types::event::{Event, EventKind, IssueState},
     types::ids::{generate_issue_id, id_to_hex},
     GriteError,
@@ -134,7 +134,13 @@ pub fn issue_list(
         label: opts.label.clone(),
     };
 
-    let issues = store.list_issues(&filter)?;
+    let sort = opts
+        .sort
+        .as_deref()
+        .map(IssueSort::parse)
+        .transpose()?
+        .unwrap_or_default();
+    let issues = store.list_issues_sorted(&filter, sort)?;
 
     Ok(IssueListResult { issues })
 }
@@ -451,4 +457,69 @@ pub fn issue_attach(
         issue_id: id_to_hex(&issue_id),
         event_id: id_to_hex(&event_id),
     })
+}
+
+/// Run a command through the shared executor (`crate::exec`), the code the
+/// `grite` CLI and the daemon use, and decode its `data` payload.
+fn execute_typed<T: serde::de::DeserializeOwned>(
+    ctx: &GriteContext,
+    cmd: &libgrite_ipc::IpcCommand,
+) -> Result<T, GriteError> {
+    let store = ctx.open_store()?;
+    let env = crate::exec::ExecEnv {
+        store: &store,
+        git_dir: &ctx.git_dir,
+        actor_id: &ctx.actor_id,
+    };
+    let out = crate::exec::execute(&env, cmd)?;
+    for warning in &out.warnings {
+        eprintln!("{}", warning);
+    }
+    Ok(serde_json::from_value(out.data)?)
+}
+
+/// Move one issue in the backlog (top, bottom, before/after another issue),
+/// or clear its rank.
+pub fn issue_rank(
+    ctx: &GriteContext,
+    opts: &IssueRankOptions,
+) -> Result<IssueRankResult, GriteError> {
+    execute_typed(
+        ctx,
+        &libgrite_ipc::IpcCommand::IssueRank {
+            issue_id: opts.issue_id.clone(),
+            position: opts.position.clone(),
+            target: opts.target.clone(),
+            lock: opts.acquire_lock,
+        },
+    )
+}
+
+/// Apply an order (highest priority first) to a set of issues. Only those
+/// issues move, relative to each other, using the fewest `RankSet` events.
+pub fn issue_rank_order(
+    ctx: &GriteContext,
+    opts: &IssueRankOrderOptions,
+) -> Result<IssueRankResult, GriteError> {
+    execute_typed(
+        ctx,
+        &libgrite_ipc::IpcCommand::IssueRankOrder {
+            issue_ids: opts.issue_ids.clone(),
+        },
+    )
+}
+
+/// Set or clear an issue's score.
+pub fn issue_score(
+    ctx: &GriteContext,
+    opts: &IssueScoreOptions,
+) -> Result<IssueScoreResult, GriteError> {
+    execute_typed(
+        ctx,
+        &libgrite_ipc::IpcCommand::IssueScore {
+            issue_id: opts.issue_id.clone(),
+            score: opts.score,
+            lock: opts.acquire_lock,
+        },
+    )
 }

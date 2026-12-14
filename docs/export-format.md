@@ -24,8 +24,11 @@ Exports are generated snapshots of the current materialized view and are never c
       "state": "open",
       "labels": ["bug", "p0"],
       "assignees": ["alice"],
+      "created_ts": 1700000000000,
       "updated_ts": 1700000000000,
-      "comment_count": 3
+      "comment_count": 3,
+      "rank": "V",
+      "score": 0.75
     }
   ],
   "events": [

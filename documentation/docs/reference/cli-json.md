@@ -79,10 +79,15 @@ All IDs are lowercase hex without `0x`:
   "state": "open",
   "labels": ["bug", "p0"],
   "assignees": ["alice"],
+  "created_ts": 1700000000000,
   "updated_ts": 1700000000000,
-  "comment_count": 3
+  "comment_count": 3,
+  "rank": "V",
+  "score": 0.75
 }
 ```
+
+`rank` (backlog rank key) and `score` are `null` when unset.
 
 ### Event
 
@@ -341,11 +346,34 @@ Source values: `repo_default`, `env`, `flag`, `auto`
       "labels": [],
       "assignees": [],
       "updated_ts": 1700000000000,
-      "comment_count": 0
+      "comment_count": 0,
+      "rank": "V",
+      "score": null
     }
   ],
   "total": 12
 }
+```
+
+With `--sort rank`, issues are in backlog order: ranked issues by `(rank, issue_id)`, then unranked issues by creation time.
+
+### grite issue rank
+
+```json
+{
+  "moved": [ { "issue_id": "...", "rank": "V" } ],
+  "rebalanced": [ { "issue_id": "...", "rank": "k" } ],
+  "event_ids": ["..."],
+  "wal_head": "<git-commit-hash>"
+}
+```
+
+`moved` lists issues whose position changed, in backlog order (`rank` is `null` after `--clear`). `rebalanced` lists neighbours whose key was rewritten to make room without changing their order. A request that changes nothing returns empty lists and `"wal_head": null`.
+
+### grite issue score
+
+```json
+{ "issue_id": "...", "event_id": "...", "score": 0.75, "wal_head": "<git-commit-hash>" }
 ```
 
 ### grite issue show

@@ -155,6 +155,8 @@ pub enum IpcCommand {
     IssueList {
         state: Option<String>,
         label: Option<String>,
+        /// `created` (default) or `rank`
+        sort: Option<String>,
     },
     IssueShow {
         issue_id: String,
@@ -225,6 +227,24 @@ pub enum IpcCommand {
         state: Option<String>,
         label: Option<String>,
     },
+    /// Move one issue: `position` is `top`, `bottom`, `before`, `after`
+    /// or `clear`; `target` is set for `before` and `after`
+    IssueRank {
+        issue_id: String,
+        position: String,
+        target: Option<String>,
+        lock: bool,
+    },
+    /// Apply an order (highest priority first) to a set of issues
+    IssueRankOrder {
+        issue_ids: Vec<String>,
+    },
+    /// Set (`Some`) or clear (`None`) an issue's score
+    IssueScore {
+        issue_id: String,
+        score: Option<f64>,
+        lock: bool,
+    },
 
     // Database commands
     DbStats,
@@ -273,6 +293,7 @@ mod tests {
             IpcCommand::IssueList {
                 state: Some("open".to_string()),
                 label: None,
+                sort: None,
             },
         );
 
