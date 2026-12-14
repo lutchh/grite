@@ -556,15 +556,8 @@ impl GriteStore {
         // Collect all events
         let mut events = self.get_all_events()?;
 
-        // Sort events by (issue_id, ts, actor, event_id) for deterministic ordering
-        events.sort_by(|a, b| {
-            (&a.issue_id, a.ts_unix_ms, &a.actor, &a.event_id).cmp(&(
-                &b.issue_id,
-                b.ts_unix_ms,
-                &b.actor,
-                &b.event_id,
-            ))
-        });
+        // Sort events into canonical order for deterministic projections
+        sort_canonical(&mut events);
 
         // Rebuild projections
         for event in &events {
@@ -603,17 +596,13 @@ impl GriteStore {
         self.context_symbols.clear()?;
         self.context_project.clear()?;
         self.events.clear()?;
+        // The event set is replaced, so the next WAL catch-up must re-read the
+        // whole WAL rather than resume from the previously projected head.
+        self.metadata.remove(PROJECTED_WAL_HEAD_KEY)?;
 
-        // Sort events by (issue_id, ts, actor, event_id) for deterministic ordering
+        // Sort events into canonical order for deterministic projections
         let mut sorted_events: Vec<_> = events.to_vec();
-        sorted_events.sort_by(|a, b| {
-            (&a.issue_id, a.ts_unix_ms, &a.actor, &a.event_id).cmp(&(
-                &b.issue_id,
-                b.ts_unix_ms,
-                &b.actor,
-                &b.event_id,
-            ))
-        });
+        sort_canonical(&mut sorted_events);
 
         // Insert events and rebuild projections
         for event in &sorted_events {
@@ -795,11 +784,12 @@ impl GriteStore {
             }
         }
 
-        // Kahn's algorithm
-        let mut queue: std::collections::VecDeque<IssueId> = in_degree
+        // Kahn's algorithm. Seed the queue in `issues` order (sorted by
+        // issue_id), not HashMap order, so the result is deterministic.
+        let mut queue: std::collections::VecDeque<IssueId> = issues
             .iter()
-            .filter(|(_, &deg)| deg == 0)
-            .map(|(&id, _)| id)
+            .map(|i| i.issue_id)
+            .filter(|id| in_degree.get(id) == Some(&0))
             .collect();
 
         let mut sorted_ids = Vec::new();
@@ -909,11 +899,79 @@ impl GriteStore {
         Ok(entries)
     }
 
+    /// Merge events that arrived from elsewhere (for example pulled from a
+    /// remote WAL) into the store.
+    ///
+    /// Events already present (same `event_id`) are skipped, so this is
+    /// idempotent. If anything new was inserted, all projections are rebuilt
+    /// in canonical order, so the resulting view depends only on the set of
+    /// events, never on the order in which they arrived.
+    ///
+    /// Returns the number of events that were new.
+    pub fn merge_events(&self, events: &[Event]) -> Result<usize, GriteError> {
+        let mut inserted = 0;
+        for event in events {
+            let ev_key = event_key(&event.event_id);
+            if self.events.contains_key(&ev_key)? {
+                continue;
+            }
+            self.events.insert(&ev_key, serde_json::to_vec(event)?)?;
+            let ie_key = issue_events_key(&event.issue_id, event.ts_unix_ms, &event.event_id);
+            self.issue_events.insert(&ie_key, &[])?;
+            inserted += 1;
+        }
+        if inserted > 0 {
+            self.rebuild()?;
+        }
+        self.flush()?;
+        Ok(inserted)
+    }
+
+    /// The WAL head (commit hash) whose events are known to be in this store.
+    ///
+    /// Used to catch the projection up with the WAL incrementally.
+    pub fn projected_wal_head(&self) -> Result<Option<String>, GriteError> {
+        Ok(self
+            .metadata
+            .get(PROJECTED_WAL_HEAD_KEY)?
+            .and_then(|v| String::from_utf8(v.to_vec()).ok()))
+    }
+
+    /// Record the WAL head whose events are now all in this store.
+    pub fn set_projected_wal_head(&self, wal_head: &str) -> Result<(), GriteError> {
+        self.metadata
+            .insert(PROJECTED_WAL_HEAD_KEY, wal_head.as_bytes())?;
+        Ok(())
+    }
+
     /// Flush pending writes to disk
     pub fn flush(&self) -> Result<(), GriteError> {
         self.db.flush()?;
         Ok(())
     }
+}
+
+/// Metadata key recording the last WAL head merged into the store
+const PROJECTED_WAL_HEAD_KEY: &str = "projected_wal_head";
+
+/// Sort events into the canonical projection order:
+/// `(issue_id, ts_unix_ms, actor, event_id)`, except that an issue's
+/// `IssueCreated` event always comes first for that issue. Normally it has
+/// the smallest timestamp anyway; with clock skew between machines another
+/// actor's event can carry an earlier timestamp, and replaying it before
+/// the issue exists would fail.
+pub fn sort_canonical(events: &mut [Event]) {
+    events.sort_by(|a, b| {
+        let a_created = matches!(a.kind, EventKind::IssueCreated { .. });
+        let b_created = matches!(b.kind, EventKind::IssueCreated { .. });
+        (&a.issue_id, !a_created, a.ts_unix_ms, &a.actor, &a.event_id).cmp(&(
+            &b.issue_id,
+            !b_created,
+            b.ts_unix_ms,
+            &b.actor,
+            &b.event_id,
+        ))
+    });
 }
 
 // Key construction helpers
@@ -1091,6 +1149,122 @@ mod tests {
     fn make_event(issue_id: IssueId, actor: [u8; 16], ts: u64, kind: EventKind) -> Event {
         let event_id = compute_event_id(&issue_id, &actor, ts, None, &kind);
         Event::new(event_id, issue_id, actor, ts, None, kind)
+    }
+
+    fn sample_events(issue_id: IssueId) -> Vec<Event> {
+        let (a, b) = ([1u8; 16], [2u8; 16]);
+        vec![
+            make_event(
+                issue_id,
+                a,
+                1000,
+                EventKind::IssueCreated {
+                    title: "T".to_string(),
+                    body: "B".to_string(),
+                    labels: vec!["x".to_string()],
+                },
+            ),
+            make_event(
+                issue_id,
+                a,
+                2000,
+                EventKind::CommentAdded { body: "a".into() },
+            ),
+            make_event(
+                issue_id,
+                b,
+                1500,
+                EventKind::CommentAdded { body: "b".into() },
+            ),
+            make_event(
+                issue_id,
+                b,
+                1800,
+                EventKind::IssueUpdated {
+                    title: Some("from b".into()),
+                    body: None,
+                },
+            ),
+            make_event(
+                issue_id,
+                a,
+                1700,
+                EventKind::LabelRemoved { label: "x".into() },
+            ),
+        ]
+    }
+
+    #[test]
+    fn test_merge_events_is_idempotent_and_order_independent() {
+        let issue_id = generate_issue_id();
+        let events = sample_events(issue_id);
+
+        let dir1 = tempdir().unwrap();
+        let s1 = GriteStore::open(dir1.path()).unwrap();
+        assert_eq!(s1.merge_events(&events).unwrap(), events.len());
+        assert_eq!(s1.merge_events(&events).unwrap(), 0, "not idempotent");
+
+        // Same events, arriving in a different order and split across merges.
+        let dir2 = tempdir().unwrap();
+        let s2 = GriteStore::open(dir2.path()).unwrap();
+        let mut reversed = events.clone();
+        reversed.reverse();
+        assert_eq!(s2.merge_events(&reversed[2..]).unwrap(), 3);
+        assert_eq!(s2.merge_events(&reversed).unwrap(), 2);
+
+        let p1 = serde_json::to_value(s1.get_issue(&issue_id).unwrap().unwrap()).unwrap();
+        let p2 = serde_json::to_value(s2.get_issue(&issue_id).unwrap().unwrap()).unwrap();
+        assert_eq!(p1, p2);
+        assert_eq!(p1["title"], "from b");
+        assert_eq!(p1["comments"].as_array().unwrap().len(), 2);
+        assert_eq!(p1["comments"][0]["body"], "b", "comments not in ts order");
+    }
+
+    #[test]
+    fn test_rebuild_tolerates_clock_skew_before_issue_created() {
+        // Another actor's clock is behind: its comment carries a timestamp
+        // earlier than the IssueCreated it reacts to.
+        let issue_id = generate_issue_id();
+        let created = make_event(
+            issue_id,
+            [1u8; 16],
+            5000,
+            EventKind::IssueCreated {
+                title: "T".to_string(),
+                body: String::new(),
+                labels: vec![],
+            },
+        );
+        let skewed = make_event(
+            issue_id,
+            [2u8; 16],
+            4000,
+            EventKind::CommentAdded {
+                body: "early".into(),
+            },
+        );
+
+        let dir = tempdir().unwrap();
+        let store = GriteStore::open(dir.path()).unwrap();
+        store.merge_events(&[skewed, created]).unwrap();
+        let proj = store.get_issue(&issue_id).unwrap().unwrap();
+        assert_eq!(proj.comments.len(), 1);
+        store.rebuild().unwrap();
+    }
+
+    #[test]
+    fn test_projected_wal_head_roundtrip_and_reset() {
+        let dir = tempdir().unwrap();
+        let store = GriteStore::open(dir.path()).unwrap();
+        assert_eq!(store.projected_wal_head().unwrap(), None);
+        store.set_projected_wal_head("abc123").unwrap();
+        assert_eq!(
+            store.projected_wal_head().unwrap().as_deref(),
+            Some("abc123")
+        );
+        // Replacing the event set forgets the projected head.
+        store.rebuild_from_events(&[]).unwrap();
+        assert_eq!(store.projected_wal_head().unwrap(), None);
     }
 
     #[test]

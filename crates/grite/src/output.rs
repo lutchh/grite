@@ -3,7 +3,7 @@ use comfy_table::{
     modifiers::UTF8_ROUND_CORNERS, presets::UTF8_FULL, Attribute, Cell, Color, ContentArrangement,
     Table,
 };
-use libgrite_core::GriteError;
+use libgrite_core::ErrorReport;
 use regex::Regex;
 use serde::Serialize;
 
@@ -48,15 +48,14 @@ pub fn output_success<T: Serialize>(cli: &Cli, data: T) {
     }
 }
 
-/// Output an error
-pub fn output_error(cli: &Cli, err: &GriteError) {
+/// Output an error (local or reported by the daemon)
+pub fn output_error(cli: &Cli, err: &ErrorReport) {
     if cli.json {
         // Include suggestions in JSON details
-        let suggestions = err.suggestions();
-        let details = if suggestions.is_empty() {
+        let details = if err.suggestions.is_empty() {
             serde_json::Value::Null
         } else {
-            serde_json::json!({ "suggestions": suggestions })
+            serde_json::json!({ "suggestions": err.suggestions })
         };
 
         let response: JsonResponse<()> = JsonResponse {
@@ -64,8 +63,8 @@ pub fn output_error(cli: &Cli, err: &GriteError) {
             ok: false,
             data: None,
             error: Some(JsonError {
-                code: err.error_code().to_string(),
-                message: err.to_string(),
+                code: err.code.clone(),
+                message: err.message.clone(),
                 details,
             }),
         };
@@ -74,13 +73,12 @@ pub fn output_error(cli: &Cli, err: &GriteError) {
             Err(e) => eprintln!("error: failed to serialize error response: {}", e),
         }
     } else {
-        eprintln!("error: {}", err);
+        eprintln!("error: {}", err.message);
         // Print suggestions for human-readable output
-        let suggestions = err.suggestions();
-        if !suggestions.is_empty() {
+        if !err.suggestions.is_empty() {
             eprintln!();
             eprintln!("Suggestions:");
-            for suggestion in suggestions {
+            for suggestion in &err.suggestions {
                 eprintln!("  - {}", suggestion);
             }
         }

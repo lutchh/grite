@@ -4,17 +4,14 @@ use crate::cli::Cli;
 use git2::Repository;
 use libgrite_core::{
     config::{
-        actor_dir, list_actors, load_actor_config, load_repo_config, load_signing_key,
-        repo_sled_path, save_actor_config, save_repo_config, RepoConfig,
+        actor_dir, list_actors, load_actor_config, load_repo_config, repo_sled_path,
+        save_actor_config, save_repo_config, RepoConfig,
     },
-    lock::{LockCheckResult, LockPolicy},
-    signing::SigningKeyPair,
     types::actor::ActorConfig,
-    types::event::Event,
     types::ids::{generate_actor_id, id_to_hex},
     GriteError, GriteStore, LockedStore,
 };
-use libgrite_git::{GitError, LockManager, SnapshotManager, SyncManager, WalManager};
+use libgrite_git::{GitError, WalManager};
 use libgrite_ipc::{DaemonLock, IpcClient};
 
 /// Source of actor selection
@@ -70,7 +67,6 @@ impl std::fmt::Debug for ExecutionMode {
 pub struct GriteContext {
     pub git_dir: PathBuf,
     pub actor_id: String,
-    pub actor_config: ActorConfig,
     pub data_dir: PathBuf,
     pub source: ActorSource,
 }
@@ -132,7 +128,6 @@ impl GriteContext {
             return Ok(Self {
                 git_dir,
                 actor_id: config.actor_id.clone(),
-                actor_config: config,
                 data_dir: data_dir.clone(),
                 source: ActorSource::DataDir,
             });
@@ -144,7 +139,6 @@ impl GriteContext {
             return Ok(Self {
                 git_dir,
                 actor_id: config.actor_id.clone(),
-                actor_config: config,
                 data_dir,
                 source: ActorSource::DataDir,
             });
@@ -157,7 +151,6 @@ impl GriteContext {
             return Ok(Self {
                 git_dir,
                 actor_id: config.actor_id.clone(),
-                actor_config: config,
                 data_dir,
                 source: ActorSource::Flag,
             });
@@ -171,7 +164,6 @@ impl GriteContext {
                     return Ok(Self {
                         git_dir,
                         actor_id: config.actor_id.clone(),
-                        actor_config: config,
                         data_dir,
                         source: ActorSource::RepoDefault,
                     });
@@ -186,7 +178,6 @@ impl GriteContext {
             return Ok(Self {
                 git_dir,
                 actor_id: first_actor.actor_id.clone(),
-                actor_config: first_actor.clone(),
                 data_dir,
                 source: ActorSource::Auto,
             });
@@ -211,7 +202,6 @@ impl GriteContext {
         Ok(Self {
             git_dir,
             actor_id: actor_id_hex,
-            actor_config: config,
             data_dir,
             source: ActorSource::Auto,
         })
@@ -234,85 +224,9 @@ impl GriteContext {
         WalManager::open(&self.git_dir)
     }
 
-    /// Open the snapshot manager
-    pub fn open_snapshot(&self) -> Result<SnapshotManager, GitError> {
-        SnapshotManager::open(&self.git_dir)
-    }
-
-    /// Open the sync manager
-    pub fn open_sync(&self) -> Result<SyncManager, GitError> {
-        SyncManager::open(&self.git_dir)
-    }
-
-    /// Open the lock manager
-    pub fn open_lock_manager(&self) -> Result<LockManager, GitError> {
-        LockManager::open(&self.git_dir)
-    }
-
-    /// Get the lock policy from repo config
-    pub fn get_lock_policy(&self) -> LockPolicy {
-        load_repo_config(&self.git_dir)
-            .ok()
-            .flatten()
-            .map(|c| c.get_lock_policy())
-            .unwrap_or(LockPolicy::Warn)
-    }
-
-    /// Check locks for a resource before a write operation
-    ///
-    /// Returns Ok(LockCheckResult) if operation can proceed (possibly with warnings),
-    /// or Err if blocked by lock policy.
-    pub fn check_lock(&self, resource: &str) -> Result<LockCheckResult, GriteError> {
-        let policy = self.get_lock_policy();
-        if policy == LockPolicy::Off {
-            return Ok(LockCheckResult::Clear);
-        }
-
-        let lock_manager = self.open_lock_manager()?;
-
-        let result = lock_manager.check_conflicts(resource, &self.actor_id, policy)?;
-
-        if let LockCheckResult::Blocked(ref conflicts) = result {
-            let conflict_desc: Vec<String> = conflicts
-                .iter()
-                .map(|l| {
-                    format!(
-                        "{} (owned by {}, expires in {}s)",
-                        l.resource,
-                        l.owner,
-                        l.time_remaining_ms() / 1000
-                    )
-                })
-                .collect();
-            return Err(GriteError::Conflict(format!(
-                "Blocked by lock policy: {}",
-                conflict_desc.join(", ")
-            )));
-        }
-
-        Ok(result)
-    }
-
     /// Get the repository root path
     pub fn repo_root(&self) -> PathBuf {
         self.git_dir.parent().unwrap_or(&self.git_dir).to_path_buf()
-    }
-
-    /// Load the signing key pair for this actor (if available)
-    pub fn load_signing_key(&self) -> Option<SigningKeyPair> {
-        load_signing_key(&self.git_dir, &self.actor_id)
-            .and_then(|seed_hex| SigningKeyPair::from_seed_hex(&seed_hex).ok())
-    }
-
-    /// Sign an event if a signing key is available
-    ///
-    /// Returns the event with the signature field set if a key exists,
-    /// otherwise returns the event unchanged.
-    pub fn sign_event(&self, mut event: Event) -> Event {
-        if let Some(keypair) = self.load_signing_key() {
-            event.sig = Some(keypair.sign_event(&event));
-        }
-        event
     }
 
     /// Determine execution mode (local vs daemon)

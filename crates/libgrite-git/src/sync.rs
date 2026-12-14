@@ -1,30 +1,73 @@
-//! Push/pull sync operations for WAL and snapshots
+//! Push/pull sync operations for the WAL and snapshots
 //!
-//! Handles synchronization with remote repositories including
-//! conflict resolution for non-fast-forward pushes.
+//! # Algorithm
+//!
+//! The WAL (`refs/grite/wal`) is an append-only chain of commits. Two clones
+//! that append concurrently end up with divergent chains. Sync merges them:
+//!
+//! 1. **Fetch** the remote WAL into a remote-tracking ref
+//!    (`refs/grite-remotes/<remote>/wal`). The local `refs/grite/wal` is never
+//!    overwritten by a fetch, so local events cannot be lost there.
+//! 2. **Merge** the remote WAL into the local one:
+//!    - remote has nothing new (equal, or local is ahead): nothing to do;
+//!    - local is behind: fast-forward to the remote head;
+//!    - diverged: take the remote chain as-is and re-append, in one new
+//!      commit on top of the remote head, every local event (since the merge
+//!      base) whose `event_id` the remote does not already have, in their
+//!      original local order.
+//!
+//!    The result is the union of both event sets. Remote history is never
+//!    rewritten, so the next push is a fast-forward. The local ref is moved
+//!    with a compare-and-swap so a concurrent local append is never dropped.
+//! 3. **Push** `refs/grite/wal` (fast-forward only). If the remote moved in
+//!    the meantime the push is rejected; fetch, merge and push again, with a
+//!    bounded number of attempts and exponential backoff.
+//!
+//! Projection order does not depend on WAL order: the materialized view is
+//! rebuilt in canonical `(issue_id, ts, actor, event_id)` order, so both
+//! clones end up with identical projections.
 
 use git2::{FetchOptions, Oid, PushOptions, RemoteCallbacks, Repository};
-use libgrite_core::types::event::Event;
 use libgrite_core::types::ids::ActorId;
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::path::Path;
 use std::rc::Rc;
+use std::time::Duration;
 
-use crate::wal::WalManager;
+use crate::wal::{WalManager, WAL_REF};
 use crate::GitError;
 
-/// Refspec for grite refs
-pub const GRITE_REFSPEC: &str = "refs/grite/*:refs/grite/*";
+/// Namespace for remote-tracking copies of the remote WAL. It lives outside
+/// `refs/grite/` so it is never pushed back and never shows up as a branch.
+pub const REMOTE_TRACKING_PREFIX: &str = "refs/grite-remotes/";
+
+/// Maximum number of push attempts (each retry fetches and merges first).
+pub const MAX_PUSH_ATTEMPTS: usize = 5;
+
+/// Maximum number of times a merge retries because the local WAL moved
+/// concurrently (another local process appended).
+const MAX_LOCAL_RACE_ATTEMPTS: usize = 5;
+
+/// Non-WAL grite refs fetched from the remote (snapshots and locks).
+const AUX_FETCH_REFSPECS: [&str; 2] = [
+    "refs/grite/snapshots/*:refs/grite/snapshots/*",
+    "refs/grite/locks/*:refs/grite/locks/*",
+];
 
 /// Result of a pull operation
 #[derive(Debug)]
 pub struct PullResult {
     /// Whether the pull succeeded
     pub success: bool,
-    /// New WAL head after pull (if changed)
+    /// Local WAL head after the pull
     pub new_wal_head: Option<Oid>,
-    /// Number of new events pulled
+    /// Remote WAL head that was fetched (None if the remote has no WAL)
+    pub remote_wal_head: Option<Oid>,
+    /// Number of remote events that were new to the local WAL
     pub events_pulled: usize,
+    /// Number of local-only events re-appended on top of the remote head
+    pub events_rebased: usize,
     /// Message describing what happened
     pub message: String,
 }
@@ -32,14 +75,47 @@ pub struct PullResult {
 /// Result of a push operation
 #[derive(Debug)]
 pub struct PushResult {
-    /// Whether the push succeeded
+    /// Whether the WAL push succeeded
     pub success: bool,
-    /// Whether a rebase was needed
+    /// Whether local events had to be re-appended on top of the remote head
     pub rebased: bool,
-    /// Number of events rebased (if any)
+    /// Number of local-only events re-appended on top of the remote head
     pub events_rebased: usize,
+    /// Remote events merged into the local WAL while retrying
+    pub events_pulled: usize,
+    /// Number of WAL push attempts made (0 if there was no local WAL)
+    pub attempts: usize,
+    /// Local WAL head after the push
+    pub wal_head: Option<Oid>,
+    /// Non-WAL refs (snapshots, locks) the remote refused, with reasons
+    pub rejected_refs: Vec<String>,
     /// Message describing what happened
     pub message: String,
+}
+
+/// Outcome of merging a fetched remote WAL head into the local WAL
+#[derive(Debug, Clone, Copy, Default)]
+pub struct MergeResult {
+    /// Local WAL head after the merge
+    pub wal_head: Option<Oid>,
+    /// Remote events that were new to the local WAL
+    pub events_pulled: usize,
+    /// Local-only events re-appended on top of the remote head
+    pub events_rebased: usize,
+}
+
+/// Outcome of one `git push` call
+struct PushOutcome {
+    /// Refs the remote refused, as `"<ref>: <reason>"`
+    rejected: Vec<String>,
+    /// Set if libgit2 aborted the push because an update was not a fast-forward
+    aborted_non_ff: Option<String>,
+}
+
+/// Outcome of a single push of `refs/grite/wal`
+enum WalPush {
+    Pushed,
+    Rejected(String),
 }
 
 /// Manager for sync operations
@@ -59,15 +135,12 @@ impl SyncManager {
         })
     }
 
-    /// Pull grite refs from a remote
-    pub fn pull(&self, remote_name: &str) -> Result<PullResult, GitError> {
-        let wal = WalManager::open(&self.git_dir)?;
-        let old_head = wal.head()?;
+    /// Name of the remote-tracking ref holding `remote`'s WAL head.
+    pub fn remote_tracking_ref(remote_name: &str) -> String {
+        format!("{}{}/wal", REMOTE_TRACKING_PREFIX, remote_name)
+    }
 
-        // Fetch refs/grite/* from remote
-        let mut remote = self.repo.find_remote(remote_name)?;
-        let refspecs = [GRITE_REFSPEC];
-
+    fn callbacks(&self) -> Result<RemoteCallbacks<'static>, GitError> {
         let config = self.repo.config()?;
         let mut callbacks = RemoteCallbacks::new();
         callbacks.credentials(move |url, username_from_url, allowed_types| {
@@ -84,215 +157,318 @@ impl SyncManager {
             }
             Err(git2::Error::from_str("no supported authentication method"))
         });
-        callbacks.transfer_progress(|_stats| true);
+        Ok(callbacks)
+    }
 
+    /// Fetch the remote's grite refs.
+    ///
+    /// The remote WAL is fetched into the remote-tracking ref (never into
+    /// `refs/grite/wal`); snapshots and locks are fetched as before.
+    /// Returns the remote WAL head, or `None` if the remote has no WAL.
+    pub fn fetch(&self, remote_name: &str) -> Result<Option<Oid>, GitError> {
+        let tracking = Self::remote_tracking_ref(remote_name);
+        if !git2::Reference::is_valid_name(&tracking) {
+            return Err(GitError::Sync(format!(
+                "invalid remote name '{}'",
+                remote_name
+            )));
+        }
+        let mut remote = self.repo.find_remote(remote_name)?;
+
+        // Drop the previous tracking ref so a remote without a WAL is seen as such.
+        if let Ok(mut r) = self.repo.find_reference(&tracking) {
+            r.delete()?;
+        }
+
+        let wal_spec = format!("+{}:{}", WAL_REF, tracking);
+        let mut refspecs: Vec<&str> = vec![wal_spec.as_str()];
+        refspecs.extend(AUX_FETCH_REFSPECS);
+
+        let mut callbacks = self.callbacks()?;
+        callbacks.transfer_progress(|_stats| true);
         let mut fetch_options = FetchOptions::new();
         fetch_options.remote_callbacks(callbacks);
-
         remote.fetch(&refspecs, Some(&mut fetch_options), None)?;
 
-        // Check if WAL head changed
-        let new_head = wal.head()?;
-        let events_pulled = if new_head != old_head {
-            if let Some(_new_oid) = new_head {
-                if let Some(old_oid) = old_head {
-                    wal.read_since(old_oid)?.len()
-                } else {
-                    wal.read_all()?.len()
+        match self.repo.find_reference(&tracking) {
+            Ok(r) => Ok(r.target()),
+            Err(e) if e.code() == git2::ErrorCode::NotFound => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// Merge a fetched remote WAL head into the local WAL (union of events).
+    ///
+    /// See the module documentation for the algorithm. Local events are never
+    /// dropped: the local ref only moves to a commit whose history contains
+    /// every event of the previous local head.
+    pub fn merge_remote_wal(
+        &self,
+        remote_head: Option<Oid>,
+        actor_id: &ActorId,
+    ) -> Result<MergeResult, GitError> {
+        let wal = WalManager::open(&self.git_dir)?;
+        let Some(remote) = remote_head else {
+            return Ok(MergeResult {
+                wal_head: wal.head()?,
+                ..Default::default()
+            });
+        };
+
+        for _ in 0..MAX_LOCAL_RACE_ATTEMPTS {
+            let local = wal.head()?;
+            let (new_head, events_pulled, events_rebased) = match local {
+                None => (remote, wal.read_range(remote, None)?.len(), 0),
+                Some(l) if l == remote || wal.is_descendant_of(l, remote)? => {
+                    // Remote has nothing we don't have.
+                    return Ok(MergeResult {
+                        wal_head: Some(l),
+                        ..Default::default()
+                    });
                 }
-            } else {
-                0
+                Some(l) if wal.is_descendant_of(remote, l)? => {
+                    // Fast-forward.
+                    (remote, wal.read_range(remote, Some(l))?.len(), 0)
+                }
+                Some(l) => {
+                    // Diverged: re-append local-only events on the remote head.
+                    let base = wal.merge_base(l, remote)?;
+                    let remote_new = wal.read_range(remote, base)?;
+                    let remote_ids: HashSet<_> = remote_new.iter().map(|e| e.event_id).collect();
+                    let mut seen = HashSet::new();
+                    let local_only: Vec<_> = wal
+                        .read_range(l, base)?
+                        .into_iter()
+                        .filter(|e| !remote_ids.contains(&e.event_id) && seen.insert(e.event_id))
+                        .collect();
+                    let head = if local_only.is_empty() {
+                        remote
+                    } else {
+                        wal.create_commit(Some(remote), actor_id, &local_only)?
+                    };
+                    (head, remote_new.len(), local_only.len())
+                }
+            };
+
+            if wal.compare_and_set_head(local, new_head, "grite sync: merge remote WAL")? {
+                return Ok(MergeResult {
+                    wal_head: Some(new_head),
+                    events_pulled,
+                    events_rebased,
+                });
             }
-        } else {
-            0
+            // The local WAL moved (concurrent append); start over.
+        }
+
+        Err(GitError::Sync(
+            "local WAL kept changing while merging the remote WAL".to_string(),
+        ))
+    }
+
+    /// Pull: fetch the remote WAL and merge it into the local WAL.
+    pub fn pull(&self, remote_name: &str, actor_id: &ActorId) -> Result<PullResult, GitError> {
+        let remote_head = self.fetch(remote_name)?;
+        let merge = self.merge_remote_wal(remote_head, actor_id)?;
+
+        let message = match (merge.events_pulled, merge.events_rebased) {
+            (0, 0) => "Already up to date".to_string(),
+            (p, 0) => format!("Pulled {} new events", p),
+            (p, r) => format!(
+                "Pulled {} new events; re-appended {} local events on top of remote",
+                p, r
+            ),
         };
 
         Ok(PullResult {
             success: true,
-            new_wal_head: new_head,
-            events_pulled,
-            message: if events_pulled > 0 {
-                format!("Pulled {} new events", events_pulled)
-            } else {
-                "Already up to date".to_string()
-            },
+            new_wal_head: merge.wal_head,
+            remote_wal_head: remote_head,
+            events_pulled: merge.events_pulled,
+            events_rebased: merge.events_rebased,
+            message,
         })
     }
 
-    /// Push grite refs to a remote
-    pub fn push(&self, remote_name: &str) -> Result<PushResult, GitError> {
-        // Enumerate concrete grite refs (libgit2 push doesn't expand globs)
-        let refspecs: Vec<String> = self
-            .repo
-            .references()?
-            .filter_map(Result::ok)
-            .filter_map(|r| r.name().map(|n| n.to_string()))
-            .filter(|n| n.starts_with("refs/grite/"))
-            .map(|n| format!("{}:{}", n, n))
-            .collect();
-
-        if refspecs.is_empty() {
-            return Ok(PushResult {
-                success: true,
-                rebased: false,
-                events_rebased: 0,
-                message: "Nothing to push (no grite refs)".to_string(),
-            });
+    /// Push `refs/grite/wal` once. Rejections (non-fast-forward, refused by
+    /// the remote) are returned as `WalPush::Rejected`; transport errors are
+    /// returned as errors.
+    fn push_wal_once(&self, remote_name: &str) -> Result<WalPush, GitError> {
+        let spec = format!("{}:{}", WAL_REF, WAL_REF);
+        let outcome = self.push_refspecs(remote_name, &[spec])?;
+        let mut reasons = outcome.rejected;
+        reasons.extend(outcome.aborted_non_ff);
+        if reasons.is_empty() {
+            Ok(WalPush::Pushed)
+        } else {
+            Ok(WalPush::Rejected(reasons.join("; ")))
         }
+    }
 
+    /// Push the given refspecs in one go.
+    fn push_refspecs(
+        &self,
+        remote_name: &str,
+        refspecs: &[String],
+    ) -> Result<PushOutcome, GitError> {
         let mut remote = self.repo.find_remote(remote_name)?;
-        let refspec_strs: Vec<&str> = refspecs.iter().map(|s| s.as_str()).collect();
+        let rejections: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
+        let rejections_cb = Rc::clone(&rejections);
 
-        let push_error: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
-        let push_error_clone = Rc::clone(&push_error);
-
-        let config = self.repo.config()?;
-        let mut callbacks = RemoteCallbacks::new();
-        callbacks.credentials(move |url, username_from_url, allowed_types| {
-            if allowed_types.contains(git2::CredentialType::SSH_KEY) {
-                return git2::Cred::ssh_key_from_agent(username_from_url.unwrap_or("git"));
-            }
-            if allowed_types.contains(git2::CredentialType::USER_PASS_PLAINTEXT) {
-                if let Ok(cred) = git2::Cred::credential_helper(&config, url, username_from_url) {
-                    return Ok(cred);
-                }
-            }
-            if allowed_types.contains(git2::CredentialType::USERNAME) {
-                return git2::Cred::username(username_from_url.unwrap_or("git"));
-            }
-            Err(git2::Error::from_str("no supported authentication method"))
-        });
+        let mut callbacks = self.callbacks()?;
         callbacks.push_update_reference(move |refname, status| {
             if let Some(msg) = status {
-                *push_error_clone.borrow_mut() = Some(format!("{}: {}", refname, msg));
+                rejections_cb
+                    .borrow_mut()
+                    .push(format!("{}: {}", refname, msg));
             }
             Ok(())
         });
-
         let mut push_options = PushOptions::new();
         push_options.remote_callbacks(callbacks);
 
-        remote.push(&refspec_strs, Some(&mut push_options))?;
-
-        // Now check if there was an error
-        let error = push_error.borrow().clone();
-        if let Some(error_msg) = error {
-            // Push was rejected - likely non-fast-forward
-            return Ok(PushResult {
-                success: false,
-                rebased: false,
-                events_rebased: 0,
-                message: format!("Push rejected: {}", error_msg),
-            });
+        let specs: Vec<&str> = refspecs.iter().map(String::as_str).collect();
+        match remote.push(&specs, Some(&mut push_options)) {
+            Ok(()) => {}
+            // libgit2 refuses non-fast-forward updates client-side, before
+            // sending anything, and aborts the whole push.
+            Err(e) if e.code() == git2::ErrorCode::NotFastForward => {
+                return Ok(PushOutcome {
+                    rejected: Vec::new(),
+                    aborted_non_ff: Some(e.message().to_string()),
+                });
+            }
+            Err(e) => return Err(e.into()),
         }
+        let rejected = rejections.borrow().clone();
+        Ok(PushOutcome {
+            rejected,
+            aborted_non_ff: None,
+        })
+    }
+
+    /// Push grite refs to a remote, merging and retrying if the remote moved.
+    ///
+    /// The WAL is pushed fast-forward only. If the remote rejects it, the
+    /// remote WAL is fetched and merged (see [`SyncManager::merge_remote_wal`])
+    /// and the push is retried, up to [`MAX_PUSH_ATTEMPTS`] times with
+    /// exponential backoff. If every attempt is rejected the call fails with
+    /// [`GitError::PushRejected`]; local events stay in the local WAL.
+    ///
+    /// Other grite refs (snapshots, locks) are pushed afterwards on a best
+    /// effort basis; refusals are reported in `rejected_refs`.
+    pub fn push(&self, remote_name: &str, actor_id: &ActorId) -> Result<PushResult, GitError> {
+        let wal = WalManager::open(&self.git_dir)?;
+        let mut events_pulled = 0;
+        let mut events_rebased = 0;
+        let mut attempts = 0;
+
+        if wal.head()?.is_some() {
+            loop {
+                attempts += 1;
+                match self.push_wal_once(remote_name)? {
+                    WalPush::Pushed => break,
+                    WalPush::Rejected(message) => {
+                        if attempts >= MAX_PUSH_ATTEMPTS {
+                            return Err(GitError::PushRejected {
+                                remote: remote_name.to_string(),
+                                attempts,
+                                message,
+                            });
+                        }
+                        if attempts > 1 {
+                            std::thread::sleep(backoff(attempts));
+                        }
+                        let remote_head = self.fetch(remote_name)?;
+                        let merge = self.merge_remote_wal(remote_head, actor_id)?;
+                        events_pulled += merge.events_pulled;
+                        events_rebased += merge.events_rebased;
+                    }
+                }
+            }
+        }
+
+        let rejected_refs = self.push_aux_refs(remote_name)?;
+
+        let message = if attempts == 0 {
+            "Nothing to push (no WAL)".to_string()
+        } else if events_rebased > 0 || events_pulled > 0 {
+            format!(
+                "Push successful after merging remote WAL ({} local events re-appended on top of remote)",
+                events_rebased
+            )
+        } else {
+            "Push successful".to_string()
+        };
 
         Ok(PushResult {
             success: true,
-            rebased: false,
-            events_rebased: 0,
-            message: "Push successful".to_string(),
-        })
-    }
-
-    /// Push with automatic rebase on conflict
-    ///
-    /// If push is rejected due to non-fast-forward, this will:
-    /// 1. Record local head
-    /// 2. Pull remote changes (which updates local ref)
-    /// 3. Find events that were local-only
-    /// 4. Re-append those events on top of remote head
-    /// 5. Push again
-    pub fn push_with_rebase(
-        &self,
-        remote_name: &str,
-        actor_id: &ActorId,
-    ) -> Result<PushResult, GitError> {
-        let wal = WalManager::open(&self.git_dir)?;
-
-        // Record local head before attempting push
-        let local_head = wal.head()?;
-
-        // First try a normal push
-        let result = self.push(remote_name)?;
-        if result.success {
-            return Ok(result);
-        }
-
-        // Push failed - need to rebase
-        // 1. Read local events BEFORE pull overwrites the ref
-        let local_events = if let Some(head_oid) = local_head {
-            wal.read_from_oid(head_oid)?
-        } else {
-            vec![]
-        };
-
-        // 2. Pull to get remote state (this updates local ref to remote's head)
-        self.pull(remote_name)?;
-
-        // 3. Get remote events to find which local events are unique
-        let remote_head = wal.head()?;
-        let remote_events = if let Some(head_oid) = remote_head {
-            wal.read_from_oid(head_oid)?
-        } else {
-            vec![]
-        };
-
-        // 4. Find events that exist in local but not in remote (by event_id)
-        let remote_event_ids: std::collections::HashSet<_> =
-            remote_events.iter().map(|e| e.event_id).collect();
-        let unique_local_events: Vec<Event> = local_events
-            .into_iter()
-            .filter(|e| !remote_event_ids.contains(&e.event_id))
-            .collect();
-
-        // 5. Re-append our unique events on top
-        let events_rebased = unique_local_events.len();
-        if !unique_local_events.is_empty() {
-            wal.append(actor_id, &unique_local_events)?;
-        }
-
-        // 6. Try push again
-        let retry_result = self.push(remote_name)?;
-
-        Ok(PushResult {
-            success: retry_result.success,
-            rebased: true,
+            rebased: events_rebased > 0,
             events_rebased,
-            message: if retry_result.success {
-                format!(
-                    "Push successful after rebase ({} events rebased)",
-                    events_rebased
-                )
-            } else {
-                retry_result.message
-            },
+            events_pulled,
+            attempts,
+            wal_head: wal.head()?,
+            rejected_refs,
+            message,
         })
     }
 
-    /// Sync (pull then push)
-    pub fn sync(&self, remote_name: &str) -> Result<(PullResult, PushResult), GitError> {
-        let pull_result = self.pull(remote_name)?;
-        let push_result = self.push(remote_name)?;
-        Ok((pull_result, push_result))
+    /// Push snapshot and lock refs on a best effort basis.
+    ///
+    /// They are pushed in one batch; if libgit2 aborts the batch because one
+    /// of them is not a fast-forward, each ref is pushed on its own so one
+    /// refusal cannot block the others.
+    fn push_aux_refs(&self, remote_name: &str) -> Result<Vec<String>, GitError> {
+        let specs: Vec<String> = self
+            .repo
+            .references_glob("refs/grite/*")?
+            .filter_map(Result::ok)
+            .filter_map(|r| r.name().map(str::to_string))
+            .filter(|n| n != WAL_REF)
+            .map(|n| format!("{}:{}", n, n))
+            .collect();
+        if specs.is_empty() {
+            return Ok(Vec::new());
+        }
+        let batch = self.push_refspecs(remote_name, &specs)?;
+        if batch.aborted_non_ff.is_none() {
+            return Ok(batch.rejected);
+        }
+        let mut rejected = Vec::new();
+        for spec in specs {
+            let outcome = self.push_refspecs(remote_name, std::slice::from_ref(&spec))?;
+            rejected.extend(outcome.rejected);
+            if let Some(reason) = outcome.aborted_non_ff {
+                let name = spec.split(':').next().unwrap_or(&spec);
+                rejected.push(format!("{}: {}", name, reason));
+            }
+        }
+        Ok(rejected)
     }
 
-    /// Sync with automatic rebase (pull then push with conflict resolution)
-    pub fn sync_with_rebase(
+    /// Sync: pull (fetch + merge), then push with merge-and-retry.
+    pub fn sync(
         &self,
         remote_name: &str,
         actor_id: &ActorId,
     ) -> Result<(PullResult, PushResult), GitError> {
-        let pull_result = self.pull(remote_name)?;
-        let push_result = self.push_with_rebase(remote_name, actor_id)?;
+        let pull_result = self.pull(remote_name, actor_id)?;
+        let push_result = self.push(remote_name, actor_id)?;
         Ok((pull_result, push_result))
     }
 }
 
+/// Exponential backoff with a little jitter so racing clones spread out.
+fn backoff(attempt: usize) -> Duration {
+    let base_ms = 50u64 << attempt.min(6);
+    let jitter_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| u64::from(d.subsec_nanos()) % 50)
+        .unwrap_or(0);
+    Duration::from_millis(base_ms + jitter_ms)
+}
+
 #[cfg(test)]
 mod tests {
-    // Sync tests require two repos and are more complex to set up
-    // These would typically be integration tests
-
     #[test]
     fn test_sync_manager_opens() {
         use std::process::Command;

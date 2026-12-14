@@ -64,8 +64,85 @@ impl WalManager {
         }
     }
 
-    /// Append events to the WAL, creating a new commit
+    /// Append events to the WAL, creating a new commit on top of the current head
+    ///
+    /// The ref update is a compare-and-swap: if another writer moved
+    /// `refs/grite/wal` concurrently, the append fails instead of silently
+    /// dropping the other writer's commit.
     pub fn append(&self, actor_id: &ActorId, events: &[Event]) -> Result<Oid, GitError> {
+        let parent = self.head()?;
+        self.write_commit(parent, actor_id, events, Some(WAL_REF))
+    }
+
+    /// Create a WAL commit with the given parent without moving `refs/grite/wal`
+    ///
+    /// Used by sync to re-append local-only events on top of a fetched remote
+    /// head; the caller then moves the ref with [`WalManager::compare_and_set_head`].
+    pub fn create_commit(
+        &self,
+        parent: Option<Oid>,
+        actor_id: &ActorId,
+        events: &[Event],
+    ) -> Result<Oid, GitError> {
+        self.write_commit(parent, actor_id, events, None)
+    }
+
+    /// Move `refs/grite/wal` to `new_head`, but only if it still points at
+    /// `expected` (`None` = the ref must not exist yet).
+    ///
+    /// Returns `Ok(false)` if the ref moved underneath us.
+    pub fn compare_and_set_head(
+        &self,
+        expected: Option<Oid>,
+        new_head: Oid,
+        log_message: &str,
+    ) -> Result<bool, GitError> {
+        let result = match expected {
+            Some(old) => self
+                .repo
+                .reference_matching(WAL_REF, new_head, true, old, log_message),
+            None => self.repo.reference(WAL_REF, new_head, false, log_message),
+        };
+        match result {
+            Ok(_) => Ok(true),
+            Err(e)
+                if matches!(
+                    e.code(),
+                    git2::ErrorCode::Modified | git2::ErrorCode::Exists | git2::ErrorCode::NotFound
+                ) =>
+            {
+                Ok(false)
+            }
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// Whether `descendant` has `ancestor` in its history (strictly).
+    pub fn is_descendant_of(&self, descendant: Oid, ancestor: Oid) -> Result<bool, GitError> {
+        Ok(self.repo.graph_descendant_of(descendant, ancestor)?)
+    }
+
+    /// The best common ancestor of two WAL commits, if they share history.
+    pub fn merge_base(&self, a: Oid, b: Oid) -> Result<Option<Oid>, GitError> {
+        match self.repo.merge_base(a, b) {
+            Ok(oid) => Ok(Some(oid)),
+            Err(e) if e.code() == git2::ErrorCode::NotFound => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// Whether a commit object exists in the local object database.
+    pub fn has_commit(&self, oid: Oid) -> bool {
+        self.repo.find_commit(oid).is_ok()
+    }
+
+    fn write_commit(
+        &self,
+        parent: Option<Oid>,
+        actor_id: &ActorId,
+        events: &[Event],
+        update_ref: Option<&str>,
+    ) -> Result<Oid, GitError> {
         if events.is_empty() {
             return Err(GitError::Wal("Cannot append empty events".to_string()));
         }
@@ -75,11 +152,7 @@ impl WalManager {
         let hash = chunk_hash(&chunk_data);
         let hash_hex = hex::encode(hash);
 
-        // Get current head (will be parent)
-        let parent_commit = self
-            .head()?
-            .map(|oid| self.repo.find_commit(oid))
-            .transpose()?;
+        let parent_commit = parent.map(|oid| self.repo.find_commit(oid)).transpose()?;
         let prev_wal = parent_commit.as_ref().map(|c| c.id());
 
         // Determine chunk path based on timestamp of first event
@@ -124,7 +197,7 @@ impl WalManager {
             parent_commit.as_ref().map(|c| vec![c]).unwrap_or_default();
         let commit_oid = self
             .repo
-            .commit(Some(WAL_REF), &sig, &sig, &message, &tree, &parents)?;
+            .commit(update_ref, &sig, &sig, &message, &tree, &parents)?;
 
         Ok(commit_oid)
     }
@@ -152,9 +225,18 @@ impl WalManager {
         self.read_since_impl(oid, None)
     }
 
+    /// Read events reachable from `head`, stopping (exclusively) at `stop_at`
+    ///
+    /// With `stop_at = None` this reads the whole history behind `head`.
+    /// Events are returned in WAL (chronological append) order.
+    pub fn read_range(&self, head: Oid, stop_at: Option<Oid>) -> Result<Vec<Event>, GitError> {
+        self.read_since_impl(head, stop_at)
+    }
+
     /// Internal implementation for reading events
     fn read_since_impl(&self, head: Oid, stop_at: Option<Oid>) -> Result<Vec<Event>, GitError> {
-        let mut all_events = Vec::new();
+        // One entry per commit, newest commit first
+        let mut chunks: Vec<Vec<Event>> = Vec::new();
         let mut current_oid = Some(head);
 
         // Walk backwards through commits
@@ -174,8 +256,7 @@ impl WalManager {
             let meta: WalMeta = serde_json::from_slice(meta_blob.content())?;
 
             // Find and decode the chunk
-            let events = self.find_chunk_in_tree(&tree)?;
-            all_events.extend(events);
+            chunks.push(self.find_chunk_in_tree(&tree)?);
 
             // Move to parent
             current_oid = meta
@@ -185,9 +266,11 @@ impl WalManager {
                 .transpose()?;
         }
 
-        // Events are in reverse order (newest first), reverse to get chronological
-        all_events.reverse();
-        Ok(all_events)
+        // Commits were visited newest first; reverse the commits (not the
+        // events inside a chunk, which are already in append order) to get
+        // chronological order.
+        chunks.reverse();
+        Ok(chunks.into_iter().flatten().collect())
     }
 
     /// Find and decode chunk from tree
@@ -363,5 +446,30 @@ mod tests {
         let events_since = wal.read_since(oid1).unwrap();
         assert_eq!(events_since.len(), 1);
         assert_eq!(events_since[0].event_id, event2.event_id);
+    }
+
+    #[test]
+    fn test_wal_preserves_order_within_multi_event_chunk() {
+        let (temp, _repo) = setup_test_repo();
+        let wal = WalManager::open(&temp.path().join(".git")).unwrap();
+        let actor = [1u8; 16];
+
+        let first = make_test_event(EventKind::CommentAdded {
+            body: "first".to_string(),
+        });
+        let batch: Vec<Event> = (0..3)
+            .map(|i| {
+                make_test_event(EventKind::CommentAdded {
+                    body: format!("batch {}", i),
+                })
+            })
+            .collect();
+        wal.append(&actor, std::slice::from_ref(&first)).unwrap();
+        wal.append(&actor, &batch).unwrap();
+
+        let ids: Vec<_> = wal.read_all().unwrap().iter().map(|e| e.event_id).collect();
+        let mut expected = vec![first.event_id];
+        expected.extend(batch.iter().map(|e| e.event_id));
+        assert_eq!(ids, expected);
     }
 }

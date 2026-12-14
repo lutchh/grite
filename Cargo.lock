@@ -783,6 +783,7 @@ version = "0.5.3"
 dependencies = [
  "clap",
  "hex",
+ "libgrite-cli",
  "libgrite-core",
  "libgrite-git",
  "libgrite-ipc",

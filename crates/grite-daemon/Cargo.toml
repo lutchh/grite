@@ -25,6 +25,7 @@ path = "src/main.rs"
 libgrite-core = { path = "../libgrite-core", version = "0.5.1" }
 libgrite-git = { path = "../libgrite-git", version = "0.5.1" }
 libgrite-ipc = { path = "../libgrite-ipc", version = "0.5.1" }
+libgrite-cli = { path = "../libgrite-cli", version = "0.5.1" }
 rkyv = { workspace = true }
 tokio = { workspace = true }
 serde = { workspace = true }

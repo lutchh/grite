@@ -27,6 +27,16 @@ pub enum GitError {
     #[error("Sync error: {0}")]
     Sync(String),
 
+    /// The remote kept rejecting the WAL push (for example because other
+    /// clones kept pushing) after the bounded number of fetch/merge/push
+    /// attempts. Local events are kept in the local WAL.
+    #[error("Push of refs/grite/wal to '{remote}' rejected after {attempts} attempts: {message}")]
+    PushRejected {
+        remote: String,
+        attempts: usize,
+        message: String,
+    },
+
     #[error("Invalid event data: {0}")]
     InvalidEvent(String),
 
@@ -64,6 +74,10 @@ impl From<GitError> for libgrite_core::GriteError {
             GitError::LockNotOwned { resource, owner } => libgrite_core::GriteError::Conflict(
                 format!("Cannot release lock on '{}': owned by {}", resource, owner),
             ),
+            e @ GitError::PushRejected { .. } => libgrite_core::GriteError::Conflict(format!(
+                "{}. Local events are kept; run 'grite sync' again",
+                e
+            )),
             GitError::NotARepo => {
                 libgrite_core::GriteError::NotFound("Not a git repository".to_string())
             }

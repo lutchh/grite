@@ -72,6 +72,10 @@ impl IpcClient {
 
     /// Send a request and wait for a response
     ///
+    /// Errors are transport/protocol failures only. If the daemon ran the
+    /// command and it failed, the response is returned with `ok = false` and
+    /// the error report in `error`.
+    ///
     /// Returns [`IpcError::ClientPoisoned`] if this client was poisoned by a
     /// previous timeout or IO error.
     pub fn send(&mut self, request: &IpcRequest) -> Result<IpcResponse, IpcError> {
@@ -122,21 +126,11 @@ impl IpcClient {
             });
         }
 
-        // Deserialize to owned type
-        let response: IpcResponse = rkyv::deserialize::<IpcResponse, rkyv::rancor::Error>(archived)
-            .map_err(|e| IpcError::Deserialization(e.to_string()))?;
-
-        // Check for daemon error
-        if !response.ok {
-            if let Some(ref error) = response.error {
-                return Err(IpcError::DaemonError {
-                    code: error.code.clone(),
-                    message: error.message.clone(),
-                });
-            }
-        }
-
-        Ok(response)
+        // Deserialize to owned type. A command that failed in the daemon is
+        // still a successful exchange: the response (ok = false) carries the
+        // error report, which the caller renders like a local error.
+        rkyv::deserialize::<IpcResponse, rkyv::rancor::Error>(archived)
+            .map_err(|e| IpcError::Deserialization(e.to_string()))
     }
 
     /// Send a request with retries using exponential backoff

@@ -17,5 +17,7 @@ pub use chunk::{chunk_hash, decode_chunk, encode_chunk, CHUNK_CODEC, CHUNK_MAGIC
 pub use error::GitError;
 pub use lock_manager::{LockGcStats, LockManager};
 pub use snapshot::{SnapshotManager, SnapshotMeta, SnapshotRef};
-pub use sync::{PullResult, PushResult, SyncManager};
-pub use wal::{WalCommit, WalManager};
+pub use sync::{
+    MergeResult, PullResult, PushResult, SyncManager, MAX_PUSH_ATTEMPTS, REMOTE_TRACKING_PREFIX,
+};
+pub use wal::{WalCommit, WalManager, WAL_REF};

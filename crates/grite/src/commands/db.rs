@@ -10,48 +10,13 @@ use libgrite_core::{
 use serde::Serialize;
 use std::collections::HashMap;
 
-#[derive(Serialize)]
-struct DbStatsOutput {
-    path: String,
-    size_bytes: u64,
-    event_count: usize,
-    issue_count: usize,
-    last_rebuild_ts: Option<u64>,
-    events_since_rebuild: usize,
-    days_since_rebuild: Option<u32>,
-    rebuild_recommended: bool,
-}
-
 pub fn run(cli: &Cli, cmd: DbCommand) -> Result<(), GriteError> {
     match cmd {
-        DbCommand::Stats => run_stats(cli),
+        // Stats is routable and executed by libgrite_cli::exec (see router.rs)
+        DbCommand::Stats => unreachable!("db stats is a routable command"),
         DbCommand::Check { verify_parents } => run_check(cli, verify_parents),
         DbCommand::Verify { verbose } => run_verify(cli, verbose),
     }
-}
-
-fn run_stats(cli: &Cli) -> Result<(), GriteError> {
-    let ctx = GriteContext::resolve(cli)?;
-    let store = ctx.open_store()?;
-    let sled_path = ctx.sled_path();
-
-    let stats = store.stats(&sled_path)?;
-
-    output_success(
-        cli,
-        DbStatsOutput {
-            path: stats.path,
-            size_bytes: stats.size_bytes,
-            event_count: stats.event_count,
-            issue_count: stats.issue_count,
-            last_rebuild_ts: stats.last_rebuild_ts,
-            events_since_rebuild: stats.events_since_rebuild,
-            days_since_rebuild: stats.days_since_rebuild,
-            rebuild_recommended: stats.rebuild_recommended,
-        },
-    );
-
-    Ok(())
 }
 
 #[derive(Serialize)]

@@ -129,3 +129,64 @@ impl GriteError {
         GriteError::DbBusy(msg)
     }
 }
+
+/// Everything needed to render an error to the user: the stable JSON error
+/// code, the message, suggestions and the process exit code.
+///
+/// The CLI renders errors from this type whether the command ran locally or
+/// in the daemon (which sends it back over IPC), so both paths print the
+/// same error envelope and exit with the same code.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ErrorReport {
+    /// Stable error code from `docs/cli-json.md` (e.g. `invalid_args`)
+    pub code: String,
+    /// Human-readable message
+    pub message: String,
+    /// Actionable suggestions (may be empty)
+    pub suggestions: Vec<String>,
+    /// Process exit code
+    pub exit_code: i32,
+}
+
+impl From<&GriteError> for ErrorReport {
+    fn from(e: &GriteError) -> Self {
+        Self {
+            code: e.error_code().to_string(),
+            message: e.to_string(),
+            suggestions: e.suggestions().into_iter().map(String::from).collect(),
+            exit_code: e.exit_code(),
+        }
+    }
+}
+
+impl From<GriteError> for ErrorReport {
+    fn from(e: GriteError) -> Self {
+        Self::from(&e)
+    }
+}
+
+impl std::fmt::Display for ErrorReport {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn report_preserves_code_message_and_exit_code() {
+        let e = GriteError::InvalidArgs("bad flag".to_string());
+        let r = ErrorReport::from(&e);
+        assert_eq!(r.code, "invalid_args");
+        assert_eq!(r.message, "invalid arguments: bad flag");
+        assert_eq!(r.exit_code, 2);
+
+        let e = GriteError::DbBusy("locked".to_string());
+        let r = ErrorReport::from(e);
+        assert_eq!(r.code, "db_busy");
+        assert_eq!(r.exit_code, 5);
+        assert!(!r.suggestions.is_empty());
+    }
+}

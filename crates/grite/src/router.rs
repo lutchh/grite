@@ -78,7 +78,7 @@ fn send_to_daemon(
 
     client
         .send_with_retry(&request, 3)
-        .map_err(|e| GriteError::Internal(format!("IPC error: {}", e)))
+        .map_err(GriteError::from)
 }
 
 /// Check if a command should use daemon routing
@@ -123,13 +123,15 @@ pub fn should_route_through_daemon(cmd: &crate::cli::Command) -> bool {
 
 /// Convert a CLI command to an IPC command
 ///
-/// Returns None for commands that should always run locally.
+/// Returns `Some` for every command that can run in the daemon; such
+/// commands are executed by `libgrite_cli::exec` whether they are routed or
+/// run locally. Returns None for commands that always run locally.
 pub fn cli_to_ipc_command(cmd: &crate::cli::Command) -> Option<IpcCommand> {
     use crate::cli::{Command, ExportFormat};
 
     match cmd {
         Command::Issue { cmd: issue_cmd } => Some(issue_to_ipc(issue_cmd)),
-        Command::Db { cmd: db_cmd } => Some(db_to_ipc(db_cmd)),
+        Command::Db { cmd: db_cmd } => db_to_ipc(db_cmd),
         Command::Export { format, since } => Some(IpcCommand::Export {
             format: match format {
                 ExportFormat::Json => "json".to_string(),
@@ -137,7 +139,9 @@ pub fn cli_to_ipc_command(cmd: &crate::cli::Command) -> Option<IpcCommand> {
             },
             since: since.clone(),
         }),
-        Command::Rebuild { .. } => None, // Always local
+        Command::Rebuild { from_snapshot } => Some(IpcCommand::Rebuild {
+            from_snapshot: *from_snapshot,
+        }),
         Command::Sync { remote, pull, push } => Some(IpcCommand::Sync {
             remote: remote.clone(),
             pull: *pull,
@@ -172,51 +176,68 @@ fn issue_to_ipc(cmd: &crate::cli::IssueCommand) -> IpcCommand {
             issue_id: id.clone(),
         },
         IssueCommand::Update {
-            id, title, body, ..
+            id,
+            title,
+            body,
+            lock,
         } => IpcCommand::IssueUpdate {
             issue_id: id.clone(),
             title: title.clone(),
             body: body.clone(),
+            lock: *lock,
         },
-        IssueCommand::Comment { id, body, .. } => IpcCommand::IssueComment {
+        IssueCommand::Comment { id, body, lock } => IpcCommand::IssueComment {
             issue_id: id.clone(),
             body: body.clone(),
+            lock: *lock,
         },
-        IssueCommand::Close { id, .. } => IpcCommand::IssueClose {
+        IssueCommand::Close { id, lock } => IpcCommand::IssueClose {
             issue_id: id.clone(),
+            lock: *lock,
         },
-        IssueCommand::Reopen { id, .. } => IpcCommand::IssueReopen {
+        IssueCommand::Reopen { id, lock } => IpcCommand::IssueReopen {
             issue_id: id.clone(),
+            lock: *lock,
         },
         IssueCommand::Label { cmd: label_cmd } => match label_cmd {
-            LabelCommand::Add { id, label, .. } => IpcCommand::IssueLabel {
+            LabelCommand::Add { id, label, lock } => IpcCommand::IssueLabel {
                 issue_id: id.clone(),
-                add: vec![label.clone()],
-                remove: vec![],
+                label: label.clone(),
+                remove: false,
+                lock: *lock,
             },
-            LabelCommand::Remove { id, label, .. } => IpcCommand::IssueLabel {
+            LabelCommand::Remove { id, label, lock } => IpcCommand::IssueLabel {
                 issue_id: id.clone(),
-                add: vec![],
-                remove: vec![label.clone()],
+                label: label.clone(),
+                remove: true,
+                lock: *lock,
             },
         },
         IssueCommand::Assignee { cmd: assign_cmd } => match assign_cmd {
-            AssigneeCommand::Add { id, user, .. } => IpcCommand::IssueAssign {
+            AssigneeCommand::Add { id, user, lock } => IpcCommand::IssueAssign {
                 issue_id: id.clone(),
-                add: vec![user.clone()],
-                remove: vec![],
+                user: user.clone(),
+                remove: false,
+                lock: *lock,
             },
-            AssigneeCommand::Remove { id, user, .. } => IpcCommand::IssueAssign {
+            AssigneeCommand::Remove { id, user, lock } => IpcCommand::IssueAssign {
                 issue_id: id.clone(),
-                add: vec![],
-                remove: vec![user.clone()],
+                user: user.clone(),
+                remove: true,
+                lock: *lock,
             },
         },
         IssueCommand::Link { cmd: link_cmd } => match link_cmd {
-            LinkCommand::Add { id, url, note, .. } => IpcCommand::IssueLink {
+            LinkCommand::Add {
+                id,
+                url,
+                note,
+                lock,
+            } => IpcCommand::IssueLink {
                 issue_id: id.clone(),
                 url: url.clone(),
                 note: note.clone(),
+                lock: *lock,
             },
         },
         IssueCommand::Attachment { cmd: attach_cmd } => match attach_cmd {
@@ -225,23 +246,26 @@ fn issue_to_ipc(cmd: &crate::cli::IssueCommand) -> IpcCommand {
                 name,
                 sha256,
                 mime,
-                ..
+                lock,
             } => IpcCommand::IssueAttach {
                 issue_id: id.clone(),
-                file_path: format!("{}:{}:{}", name, sha256, mime),
+                name: name.clone(),
+                sha256: sha256.clone(),
+                mime: mime.clone(),
+                lock: *lock,
             },
         },
         IssueCommand::Dep { cmd: dep_cmd } => dep_to_ipc(dep_cmd),
     }
 }
 
-fn db_to_ipc(cmd: &crate::cli::DbCommand) -> IpcCommand {
+fn db_to_ipc(cmd: &crate::cli::DbCommand) -> Option<IpcCommand> {
     use crate::cli::DbCommand;
 
     match cmd {
-        DbCommand::Stats => IpcCommand::DbStats,
-        // Check and Verify are local-only, shouldn't reach here
-        DbCommand::Check { .. } | DbCommand::Verify { .. } => IpcCommand::DbStats,
+        DbCommand::Stats => Some(IpcCommand::DbStats),
+        // Check and Verify are local-only
+        DbCommand::Check { .. } | DbCommand::Verify { .. } => None,
     }
 }
 

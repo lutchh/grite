@@ -56,10 +56,13 @@ pub struct IpcResponse {
     pub request_id: String,
     /// Whether the request succeeded
     pub ok: bool,
-    /// Response data (JSON-encoded for flexibility)
+    /// Response data: the JSON `data` payload of the CLI envelope
+    /// (`docs/cli-json.md`), exactly as a local run would produce it
     pub data: Option<String>,
     /// Error details if ok=false
     pub error: Option<IpcErrorPayload>,
+    /// Non-fatal warnings the CLI prints to stderr (e.g. lock warnings)
+    pub warnings: Vec<String>,
 }
 
 impl IpcResponse {
@@ -71,21 +74,40 @@ impl IpcResponse {
             ok: true,
             data,
             error: None,
+            warnings: Vec::new(),
         }
     }
 
-    /// Create an error response
+    /// Attach warnings to a response
+    pub fn with_warnings(mut self, warnings: Vec<String>) -> Self {
+        self.warnings = warnings;
+        self
+    }
+
+    /// Create an error response for a daemon-level failure (version
+    /// mismatch, worker unavailable, timeout...). These are reported to the
+    /// user as `ipc_error`; `code` is kept in the message for diagnosis.
     pub fn error(request_id: String, code: String, message: String) -> Self {
+        let err = libgrite_core::GriteError::Ipc(format!("{}: {}", code, message));
+        Self::from_report(request_id, &libgrite_core::ErrorReport::from(&err))
+    }
+
+    /// Create an error response carrying a command error exactly as the
+    /// CLI would report it locally.
+    pub fn from_report(request_id: String, report: &libgrite_core::ErrorReport) -> Self {
         Self {
             ipc_schema_version: IPC_SCHEMA_VERSION,
             request_id,
             ok: false,
             data: None,
             error: Some(IpcErrorPayload {
-                code,
-                message,
+                code: report.code.clone(),
+                message: report.message.clone(),
                 details: None,
+                suggestions: report.suggestions.clone(),
+                exit_code: report.exit_code,
             }),
+            warnings: Vec::new(),
         }
     }
 }
@@ -100,6 +122,22 @@ pub struct IpcErrorPayload {
     pub message: String,
     /// Optional additional details (JSON-encoded)
     pub details: Option<String>,
+    /// Actionable suggestions shown to the user
+    pub suggestions: Vec<String>,
+    /// Exit code the CLI must exit with
+    pub exit_code: i32,
+}
+
+impl IpcErrorPayload {
+    /// Convert back into the report the CLI renders
+    pub fn to_report(&self) -> libgrite_core::ErrorReport {
+        libgrite_core::ErrorReport {
+            code: self.code.clone(),
+            message: self.message.clone(),
+            suggestions: self.suggestions.clone(),
+            exit_code: self.exit_code,
+        }
+    }
 }
 
 /// Commands that can be sent to the daemon
@@ -125,35 +163,49 @@ pub enum IpcCommand {
         issue_id: String,
         title: Option<String>,
         body: Option<String>,
+        /// Acquire the issue lock for the duration of the command
+        lock: bool,
     },
     IssueComment {
         issue_id: String,
         body: String,
+        lock: bool,
     },
+    /// Add (`remove = false`) or remove a label
     IssueLabel {
         issue_id: String,
-        add: Vec<String>,
-        remove: Vec<String>,
+        label: String,
+        remove: bool,
+        lock: bool,
     },
+    /// Add (`remove = false`) or remove an assignee
     IssueAssign {
         issue_id: String,
-        add: Vec<String>,
-        remove: Vec<String>,
+        user: String,
+        remove: bool,
+        lock: bool,
     },
     IssueClose {
         issue_id: String,
+        lock: bool,
     },
     IssueReopen {
         issue_id: String,
+        lock: bool,
     },
     IssueLink {
         issue_id: String,
         url: String,
         note: Option<String>,
+        lock: bool,
     },
     IssueAttach {
         issue_id: String,
-        file_path: String,
+        name: String,
+        /// Hex-encoded SHA-256 of the attachment
+        sha256: String,
+        mime: String,
+        lock: bool,
     },
     IssueDepAdd {
         issue_id: String,
@@ -184,7 +236,9 @@ pub enum IpcCommand {
     },
 
     // Rebuild command
-    Rebuild,
+    Rebuild {
+        from_snapshot: bool,
+    },
 
     // Sync command
     Sync {
@@ -240,16 +294,38 @@ mod tests {
 
     #[test]
     fn test_response_error() {
+        // Daemon-level failures are reported as ipc_error (exit 6), keeping
+        // the original code in the message.
         let resp = IpcResponse::error(
             "test-123".to_string(),
-            "not_found".to_string(),
-            "Issue not found".to_string(),
+            "worker_unavailable".to_string(),
+            "Worker channel closed".to_string(),
         );
 
         assert!(!resp.ok);
         assert!(resp.data.is_none());
-        assert!(resp.error.is_some());
-        assert_eq!(resp.error.as_ref().unwrap().code, "not_found");
+        let err = resp.error.as_ref().unwrap();
+        assert_eq!(err.code, "ipc_error");
+        assert_eq!(err.exit_code, 6);
+        assert!(err.message.contains("worker_unavailable"));
+    }
+
+    #[test]
+    fn test_response_from_report_roundtrip() {
+        let report = libgrite_core::ErrorReport::from(libgrite_core::GriteError::NotFound(
+            "Issue abc not found".to_string(),
+        ));
+        let resp = IpcResponse::from_report("test-1".to_string(), &report);
+        assert!(!resp.ok);
+        assert_eq!(resp.error.as_ref().unwrap().to_report(), report);
+        assert_eq!(report.code, "not_found");
+        assert_eq!(report.exit_code, 3);
+
+        // Survives the wire format.
+        let bytes = rkyv::to_bytes::<rkyv::rancor::Error>(&resp).unwrap();
+        let back: IpcResponse =
+            rkyv::from_bytes::<IpcResponse, rkyv::rancor::Error>(&bytes).unwrap();
+        assert_eq!(back.error.unwrap().to_report(), report);
     }
 
     #[test]

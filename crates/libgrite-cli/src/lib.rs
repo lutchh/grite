@@ -15,6 +15,7 @@ pub mod db;
 pub mod dep;
 pub mod doctor;
 pub mod event_helper;
+pub mod exec;
 pub mod export;
 pub mod init;
 pub mod issue;

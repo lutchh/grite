@@ -37,7 +37,7 @@ pub use config::{
     actor_dir, list_actors, load_repo_config, load_signing_key, repo_sled_path, save_repo_config,
     RepoConfig,
 };
-pub use error::GriteError;
+pub use error::{ErrorReport, GriteError};
 pub use export::{export_json, export_markdown, ExportSince};
 pub use integrity::{
     check_store_integrity, verify_event_hash, verify_store_signatures, CorruptEvent,

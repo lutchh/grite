@@ -3,12 +3,6 @@
 use libgrite_core::{types::event::Event, types::ids::ActorId, GriteError, GriteStore};
 use libgrite_git::{GitError, WalManager};
 
-/// Result of inserting an event
-pub struct InsertResult {
-    /// The WAL commit OID (hex string), if WAL append succeeded
-    pub wal_head: Option<String>,
-}
-
 /// Insert an event into both the sled store and the Git WAL
 ///
 /// This is the canonical way to persist an event. It:
@@ -22,22 +16,18 @@ pub fn insert_and_append(
     wal: &WalManager,
     actor: &ActorId,
     event: &Event,
-) -> Result<InsertResult, GriteError> {
+) -> Result<(), GriteError> {
     // Insert into sled first (fast, local)
     store.insert_event(event)?;
     store.flush()?;
 
     // Append to WAL (may fail if git issues)
-    let wal_head = match wal.append(actor, std::slice::from_ref(event)) {
-        Ok(oid) => Some(oid.to_string()),
-        Err(e) => {
-            // Log error but don't fail - event is in sled
-            eprintln!("Warning: Failed to append to WAL: {}", e);
-            None
-        }
-    };
+    if let Err(e) = wal.append(actor, std::slice::from_ref(event)) {
+        // Log error but don't fail - event is in sled
+        eprintln!("Warning: Failed to append to WAL: {}", e);
+    }
 
-    Ok(InsertResult { wal_head })
+    Ok(())
 }
 
 /// Try to append to WAL without inserting to store
