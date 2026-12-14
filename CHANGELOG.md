@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Backlog ranking: `RankSet` events carry a fractional rank key per issue (last-writer-wins). New `grite issue rank <id> --top|--bottom|--before|--after|--clear` and `grite issue rank --order <ids>`, which applies an order to a set of issues with the minimal number of moves. See `docs/ranking.md`.
+- Issue scores: `ScoreSet` events and `grite issue score <id> <value>|--clear`.
+- `grite issue list --sort created|rank`; issue JSON (list, show, export) now includes `rank` and `score`.
+- `libgrite-core::rank` (key generation and move planning) and `libgrite-cli` `issue_rank`, `issue_rank_order`, `issue_score`.
+
+### Changed
+- IPC schema version is now 2 (new rank/score commands, `sort` on `IssueList`). Restart a running daemon after upgrading.
+- WAL chunks may contain kind tags 15 (`RankSet`) and 16 (`ScoreSet`). Older releases cannot decode them, so upgrade all clients of a repository before ranking or scoring issues.
+
 ## [0.5.1] - 2026-05-04
 
 ## [0.5.1] - 2026-05-04

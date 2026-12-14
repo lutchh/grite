@@ -8,6 +8,8 @@ provided for readability; actual bytes are `rkyv`.
 ## Versioning
 
 - `ipc_schema_version`: starts at `1` and increments on breaking changes.
+  Version `2` added `IssueRank`, `IssueRankOrder`, `IssueScore` and the `sort`
+  field of `IssueList`.
 - Requests and responses must include the same version.
 
 ## Common envelope
@@ -16,7 +18,7 @@ provided for readability; actual bytes are `rkyv`.
 
 ```json
 {
-  "ipc_schema_version": 1,
+  "ipc_schema_version": 2,
   "request_id": "uuid",
   "repo_root": "/path/to/repo",
   "actor_id": "<hex-16-bytes>",
@@ -29,7 +31,7 @@ provided for readability; actual bytes are `rkyv`.
 
 ```json
 {
-  "ipc_schema_version": 1,
+  "ipc_schema_version": 2,
   "request_id": "uuid",
   "ok": true,
   "data": { }
@@ -40,7 +42,7 @@ Errors:
 
 ```json
 {
-  "ipc_schema_version": 1,
+  "ipc_schema_version": 2,
   "request_id": "uuid",
   "ok": false,
   "error": {
@@ -70,8 +72,19 @@ in `docs/cli-json.md`.
 `IssueList` request payload:
 
 ```json
-{ "IssueList": { "state": "open", "label": "bug" } }
+{ "IssueList": { "state": "open", "label": "bug", "sort": "rank" } }
 ```
+
+`IssueRank`, `IssueRankOrder` and `IssueScore` request payloads:
+
+```json
+{ "IssueRank": { "issue_id": "...", "position": "before", "target": "..." } }
+{ "IssueRankOrder": { "issue_ids": ["...", "..."] } }
+{ "IssueScore": { "issue_id": "...", "score": 0.75 } }
+```
+
+`position` is one of `top`, `bottom`, `before`, `after` or `clear`; `target`
+is set only for `before` and `after`. A `null` score clears it.
 
 `Sync` request payload:
 

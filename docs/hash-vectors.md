@@ -242,3 +242,57 @@ bfb0fdfed0f0ee36f31107963317dd904143f37d9ef8792f64272cf2f07f6a1e
 ```
 dc83946d33437f0b73d8b04c63f7b0b85b9e9a24e790fee3ca129d3d8b870749
 ```
+
+## Vector 15 (RankSet)
+
+Numbered by kind tag; vectors for tags 11-14 are covered by unit tests only.
+
+**Fields**
+
+- `schema_version`: 1
+- `issue_id`: `000102030405060708090a0b0c0d0e0f`
+- `actor`: `101112131415161718191a1b1c1d1e1f`
+- `ts_unix_ms`: 1700000013000
+- `parent`: null
+- `kind_tag`: 15 (`RankSet`)
+- `kind_payload`: `["Vk"]`
+
+**Canonical CBOR preimage (hex)**
+
+```
+870150000102030405060708090a0b0c0d0e0f50101112131415161718191a1b1c1d1e1f1b0000018bcfe59ac8f60f8162566b
+```
+
+**Expected `event_id` (BLAKE2b-256, hex)**
+
+```
+620611c72fe698556520df538fba9e78d7321c5307a13d97046f34c06ed603f5
+```
+
+Clearing the rank (`kind_payload`: `[null]`, `ts_unix_ms`: 1700000014000) gives preimage `...1b0000018bcfe59eb0f60f81f6` and `event_id` `1f758a1fab0f6b206d6bd679a4bd991901c5d5f5eb8409664eb004efc8937b05`.
+
+## Vector 16 (ScoreSet)
+
+**Fields**
+
+- `schema_version`: 1
+- `issue_id`: `000102030405060708090a0b0c0d0e0f`
+- `actor`: `101112131415161718191a1b1c1d1e1f`
+- `ts_unix_ms`: 1700000015000
+- `parent`: null
+- `kind_tag`: 16 (`ScoreSet`)
+- `kind_payload`: `[1.5]` (exact in half precision, so encoded as `f9 3e00`)
+
+**Canonical CBOR preimage (hex)**
+
+```
+870150000102030405060708090a0b0c0d0e0f50101112131415161718191a1b1c1d1e1f1b0000018bcfe5a298f61081f93e00
+```
+
+**Expected `event_id` (BLAKE2b-256, hex)**
+
+```
+fbface7496d656fd9454e62f95238a817438ceab55fd9f8411c198a24de608d0
+```
+
+A score that needs double precision, such as `0.1` at `ts_unix_ms` 1700000016000, is encoded as `fb 3fb999999999999a`: preimage `...1b0000018bcfe5a680f61081fb3fb999999999999a`, `event_id` `893c868e66507ddbc842a48dad3a3a2b2329d192e14cce15b4313b1b80bd224c`.
