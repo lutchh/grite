@@ -70,6 +70,7 @@ grite issue score <id> --clear
 - `--before`/`--after` an unranked issue first appends that issue to the bottom of the ranked list (one extra `RankSet`), then places the moved issue next to it.
 - `--order` applies the given order (highest priority first) to that set of issues only. Issues not in the list keep their positions. The planner keeps the largest subset of already-ranked issues that is already in the requested relative order (a longest increasing subsequence) and moves the rest, so the number of events is minimal. Each moved run is placed right after the previous kept issue, or right before the first kept issue for a leading run. Issues in the list that have no rank always receive one. If no issue can stay in place, the whole set goes to the bottom of the ranked list.
 - All events from one command are appended to the WAL in a single commit.
+- The commands run in the shared executor (`libgrite_cli::exec`), so they behave identically with and without the daemon: same JSON, errors and exit codes, `--lock` and lock-policy checks, and signed events. `RankSet`/`ScoreSet` events are merged by `grite sync` like any other event (see [Git WAL](git-wal.md)).
 
 JSON output is described in [CLI JSON Output](cli-json.md).
 
