@@ -26,6 +26,31 @@ pub struct IssueFilter {
     pub label: Option<String>,
 }
 
+/// Sort order for issue lists
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum IssueSort {
+    /// By creation time, oldest first (the default)
+    #[default]
+    Created,
+    /// Backlog order: ranked issues by `(rank, issue_id)`, then unranked
+    /// issues by creation time
+    Rank,
+}
+
+impl IssueSort {
+    /// Parse a `--sort` value (`created` or `rank`)
+    pub fn parse(s: &str) -> Result<Self, GriteError> {
+        match s.to_lowercase().as_str() {
+            "created" => Ok(IssueSort::Created),
+            "rank" => Ok(IssueSort::Rank),
+            other => Err(GriteError::InvalidArgs(format!(
+                "invalid sort '{}': expected created or rank",
+                other
+            ))),
+        }
+    }
+}
+
 /// Statistics about the database
 #[derive(Debug)]
 pub struct DbStats {
@@ -494,10 +519,38 @@ impl GriteStore {
             summaries.push(IssueSummary::from(&proj));
         }
 
-        // Sort by creation time (oldest first)
-        summaries.sort_by_key(|s| s.created_ts);
+        // Sort by creation time (oldest first), issue_id breaks ties
+        summaries.sort_by_key(|s| (s.created_ts, s.issue_id));
 
         Ok(summaries)
+    }
+
+    /// List issues with filtering, in the given sort order
+    pub fn list_issues_sorted(
+        &self,
+        filter: &IssueFilter,
+        sort: IssueSort,
+    ) -> Result<Vec<IssueSummary>, GriteError> {
+        let mut issues = self.list_issues(filter)?;
+        if sort == IssueSort::Rank {
+            crate::rank::sort_by_rank(&mut issues);
+        }
+        Ok(issues)
+    }
+
+    /// Rank state of every issue (any state), for planning rank moves
+    pub fn rank_entries(&self) -> Result<Vec<crate::rank::RankEntry>, GriteError> {
+        let mut entries = Vec::new();
+        for result in self.issue_states.iter() {
+            let (_, value) = result?;
+            let proj: IssueProjection = serde_json::from_slice(&value)?;
+            entries.push(crate::rank::RankEntry {
+                issue_id: proj.issue_id,
+                rank: proj.rank,
+                created_ts: proj.created_ts,
+            });
+        }
+        Ok(entries)
     }
 
     /// Get all events for an issue, sorted by (ts, actor, event_id)

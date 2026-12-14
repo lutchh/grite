@@ -105,6 +105,30 @@ impl IssueProjection {
                 });
             }
 
+            EventKind::RankSet { rank } => {
+                // LWW for rank (clearing is a write of None)
+                if self
+                    .rank_version
+                    .as_ref()
+                    .map_or(true, |v| new_version.is_newer_than(v))
+                {
+                    self.rank = rank.clone();
+                    self.rank_version = Some(new_version.clone());
+                }
+            }
+
+            EventKind::ScoreSet { score } => {
+                // LWW for score (clearing is a write of None)
+                if self
+                    .score_version
+                    .as_ref()
+                    .map_or(true, |v| new_version.is_newer_than(v))
+                {
+                    self.score = *score;
+                    self.score_version = Some(new_version.clone());
+                }
+            }
+
             EventKind::ContextUpdated { .. } | EventKind::ProjectContextUpdated { .. } => {
                 // Context events are handled by the context store, not issue projections
                 return Ok(());
@@ -394,5 +418,138 @@ mod tests {
         assert_eq!(proj1.state, proj2.state);
         assert_eq!(proj1.labels, proj2.labels);
         assert_eq!(proj1.comments.len(), proj2.comments.len());
+    }
+
+    fn create_event(issue_id: [u8; 16]) -> Event {
+        make_event(
+            issue_id,
+            [9u8; 16],
+            1000,
+            EventKind::IssueCreated {
+                title: "Ranked".to_string(),
+                body: String::new(),
+                labels: vec![],
+            },
+        )
+    }
+
+    /// Fold `events` onto a fresh projection in the given order
+    fn fold(create: &Event, events: &[&Event]) -> IssueProjection {
+        let mut proj = IssueProjection::from_event(create).unwrap();
+        for e in events {
+            proj.apply(e).unwrap();
+        }
+        proj
+    }
+
+    fn rank(r: &str) -> EventKind {
+        EventKind::RankSet {
+            rank: Some(r.to_string()),
+        }
+    }
+
+    #[test]
+    fn test_rank_and_score_unset_by_default() {
+        let issue_id = generate_issue_id();
+        let proj = fold(&create_event(issue_id), &[]);
+        assert_eq!(proj.rank, None);
+        assert_eq!(proj.score, None);
+    }
+
+    #[test]
+    fn test_concurrent_rank_later_timestamp_wins_in_any_order() {
+        let issue_id = generate_issue_id();
+        let create = create_event(issue_id);
+        let alice = make_event(issue_id, [1u8; 16], 3000, rank("k"));
+        let bob = make_event(issue_id, [2u8; 16], 2000, rank("F"));
+
+        let ab = fold(&create, &[&alice, &bob]);
+        let ba = fold(&create, &[&bob, &alice]);
+        assert_eq!(ab.rank.as_deref(), Some("k"));
+        assert_eq!(ba.rank.as_deref(), Some("k"));
+        assert_eq!(ab.rank_version, ba.rank_version);
+    }
+
+    #[test]
+    fn test_concurrent_rank_same_timestamp_actor_tiebreak() {
+        let issue_id = generate_issue_id();
+        let create = create_event(issue_id);
+        let low = make_event(issue_id, [1u8; 16], 2000, rank("F"));
+        let high = make_event(issue_id, [2u8; 16], 2000, rank("k"));
+
+        for order in [[&low, &high], [&high, &low]] {
+            let proj = fold(&create, &order);
+            assert_eq!(proj.rank.as_deref(), Some("k"), "higher actor id wins");
+        }
+    }
+
+    #[test]
+    fn test_concurrent_score_lww_in_any_order() {
+        let issue_id = generate_issue_id();
+        let create = create_event(issue_id);
+        let alice = make_event(
+            issue_id,
+            [1u8; 16],
+            2000,
+            EventKind::ScoreSet { score: Some(0.25) },
+        );
+        let bob = make_event(
+            issue_id,
+            [2u8; 16],
+            2000,
+            EventKind::ScoreSet { score: Some(-3.5) },
+        );
+        let older = make_event(
+            issue_id,
+            [3u8; 16],
+            1500,
+            EventKind::ScoreSet { score: Some(99.0) },
+        );
+
+        let orders: [[&Event; 3]; 3] = [
+            [&alice, &bob, &older],
+            [&older, &bob, &alice],
+            [&bob, &older, &alice],
+        ];
+        for order in orders {
+            let proj = fold(&create, &order);
+            assert_eq!(proj.score, Some(-3.5));
+        }
+    }
+
+    #[test]
+    fn test_rank_and_score_merge_independently() {
+        let issue_id = generate_issue_id();
+        let create = create_event(issue_id);
+        let alice_rank = make_event(issue_id, [1u8; 16], 2000, rank("V"));
+        let bob_score = make_event(
+            issue_id,
+            [2u8; 16],
+            1500,
+            EventKind::ScoreSet { score: Some(7.0) },
+        );
+        let ab = fold(&create, &[&alice_rank, &bob_score]);
+        let ba = fold(&create, &[&bob_score, &alice_rank]);
+        for proj in [ab, ba] {
+            assert_eq!(proj.rank.as_deref(), Some("V"));
+            assert_eq!(proj.score, Some(7.0));
+        }
+    }
+
+    #[test]
+    fn test_rank_clear_participates_in_lww() {
+        let issue_id = generate_issue_id();
+        let create = create_event(issue_id);
+        let set = make_event(issue_id, [1u8; 16], 2000, rank("V"));
+        let clear = make_event(issue_id, [2u8; 16], 3000, EventKind::RankSet { rank: None });
+        let stale = make_event(issue_id, [3u8; 16], 2500, rank("k"));
+
+        for order in [[&set, &clear, &stale], [&clear, &stale, &set]] {
+            let proj = fold(&create, &order);
+            assert_eq!(proj.rank, None);
+        }
+        let reset = make_event(issue_id, [1u8; 16], 4000, rank("F"));
+        let proj = fold(&create, &[&clear, &reset, &set]);
+        assert_eq!(proj.rank.as_deref(), Some("F"));
     }
 }

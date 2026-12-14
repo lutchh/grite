@@ -17,7 +17,7 @@
 //! ## CRDT semantics
 //!
 //! Projections use deterministic merge rules:
-//! - **LWW** for title, body, state
+//! - **LWW** for title, body, state, rank, score
 //! - **Commutative sets** for labels, assignees, dependencies
 //! - **Append-only** for comments, links, attachments
 
@@ -29,6 +29,7 @@ pub mod hash;
 pub mod integrity;
 pub mod lock;
 pub mod projection;
+pub mod rank;
 pub mod signing;
 pub mod store;
 pub mod types;
@@ -45,7 +46,7 @@ pub use integrity::{
 };
 pub use lock::{resource_hash, Lock, LockCheckResult, LockPolicy, LockStatus, DEFAULT_LOCK_TTL_MS};
 pub use signing::{verify_signature, SigningError, SigningKeyPair, VerificationPolicy};
-pub use store::{DbStats, GriteStore, IssueFilter, LockedStore, RebuildStats};
+pub use store::{DbStats, GriteStore, IssueFilter, IssueSort, LockedStore, RebuildStats};
 pub use types::actor::ActorConfig;
 pub use types::context::{FileContext, ProjectContext, ProjectContextEntry};
 pub use types::event::{DependencyType, Event, EventKind, IssueState, SymbolInfo};

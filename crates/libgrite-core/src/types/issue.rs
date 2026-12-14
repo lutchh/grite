@@ -89,6 +89,19 @@ pub struct IssueProjection {
     pub body_version: Version,
     /// Version tracking for LWW on state
     pub state_version: Version,
+    /// Backlog rank key (LWW); `None` if never ranked or cleared.
+    /// Missing in projections stored by older versions, hence `default`.
+    #[serde(default)]
+    pub rank: Option<String>,
+    /// Version of the last applied `RankSet` (LWW)
+    #[serde(default)]
+    pub rank_version: Option<Version>,
+    /// Numeric score (LWW); `None` if never scored or cleared
+    #[serde(default)]
+    pub score: Option<f64>,
+    /// Version of the last applied `ScoreSet` (LWW)
+    #[serde(default)]
+    pub score_version: Option<Version>,
 }
 
 impl IssueProjection {
@@ -119,6 +132,10 @@ impl IssueProjection {
             title_version: version.clone(),
             body_version: version.clone(),
             state_version: version,
+            rank: None,
+            rank_version: None,
+            score: None,
+            score_version: None,
         }
     }
 }
@@ -134,6 +151,12 @@ pub struct IssueSummary {
     pub created_ts: u64,
     pub updated_ts: u64,
     pub comment_count: usize,
+    /// Backlog rank key, if ranked
+    #[serde(default)]
+    pub rank: Option<String>,
+    /// Numeric score, if scored
+    #[serde(default)]
+    pub score: Option<f64>,
 }
 
 impl From<&IssueProjection> for IssueSummary {
@@ -147,6 +170,8 @@ impl From<&IssueProjection> for IssueSummary {
             created_ts: proj.created_ts,
             updated_ts: proj.updated_ts,
             comment_count: proj.comments.len(),
+            rank: proj.rank.clone(),
+            score: proj.score,
         }
     }
 }
@@ -208,5 +233,30 @@ mod tests {
         let summary = IssueSummary::from(&proj);
         assert_eq!(summary.title, "Test");
         assert_eq!(summary.comment_count, 0);
+        assert_eq!(summary.rank, None);
+        assert_eq!(summary.score, None);
+    }
+
+    #[test]
+    fn test_projection_without_rank_fields_deserializes() {
+        // Projections stored by older versions have no rank/score fields
+        let proj = IssueProjection::new(
+            [0u8; 16],
+            "Old".to_string(),
+            String::new(),
+            vec![],
+            1000,
+            [1u8; 16],
+            [2u8; 32],
+        );
+        let mut json = serde_json::to_value(&proj).unwrap();
+        let obj = json.as_object_mut().unwrap();
+        for field in ["rank", "rank_version", "score", "score_version"] {
+            assert!(obj.remove(field).is_some());
+        }
+        let parsed: IssueProjection = serde_json::from_value(json).unwrap();
+        assert_eq!(parsed.title, "Old");
+        assert_eq!(parsed.rank, None);
+        assert_eq!(parsed.score, None);
     }
 }

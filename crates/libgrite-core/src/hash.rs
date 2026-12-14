@@ -49,8 +49,8 @@ pub fn build_canonical_cbor(
     ]);
 
     let mut buf = Vec::new();
-    // ciborium::into_writer only fails for types we never use (NaN, infinite floats, etc.).
-    // Our Value types are integers, bytes, text, arrays, and null — all guaranteed to serialize.
+    // ciborium::into_writer only fails on writer errors, which a Vec never produces.
+    // Our Value types are integers, bytes, text, floats, arrays, and null.
     ciborium::into_writer(&array, &mut buf)
         .expect("CBOR serialization of known-safe types should not fail");
     buf
@@ -165,6 +165,23 @@ pub fn kind_to_tag_and_payload(kind: &EventKind) -> (u32, ciborium::Value) {
             14,
             Value::Array(vec![Value::Text(key.clone()), Value::Text(value.clone())]),
         ),
+        EventKind::RankSet { rank } => {
+            let rank_value = match rank {
+                Some(r) => Value::Text(r.clone()),
+                None => Value::Null,
+            };
+            (15, Value::Array(vec![rank_value]))
+        }
+        EventKind::ScoreSet { score } => {
+            // ciborium writes floats in preferred (shortest exact) form.
+            // -0.0 is normalized to 0.0 so equal scores hash equally.
+            let score_value = match score {
+                Some(s) if *s == 0.0 => Value::Float(0.0),
+                Some(s) => Value::Float(*s),
+                None => Value::Null,
+            };
+            (16, Value::Array(vec![score_value]))
+        }
     }
 }
 
@@ -574,5 +591,80 @@ mod tests {
         };
         let id3 = compute_event_id(&issue_id, &actor, ts_unix_ms, None, &kind2);
         assert_ne!(id1, id3);
+    }
+
+    fn check_vector(ts_unix_ms: u64, kind: EventKind, expected_cbor: &str, expected_id: &str) {
+        let issue_id: IssueId = hex_to_id("000102030405060708090a0b0c0d0e0f").unwrap();
+        let actor: ActorId = hex_to_id("101112131415161718191a1b1c1d1e1f").unwrap();
+        let cbor = build_canonical_cbor(&issue_id, &actor, ts_unix_ms, None, &kind);
+        assert_eq!(hex::encode(&cbor), expected_cbor, "CBOR mismatch");
+        let event_id = compute_event_id(&issue_id, &actor, ts_unix_ms, None, &kind);
+        let expected: EventId = hex_to_id(expected_id).unwrap();
+        assert_eq!(event_id, expected);
+    }
+
+    #[test]
+    fn test_vector_15_rank_set() {
+        check_vector(
+            1700000013000,
+            EventKind::RankSet {
+                rank: Some("Vk".to_string()),
+            },
+            "870150000102030405060708090a0b0c0d0e0f50101112131415161718191a1b1c1d1e1f1b0000018bcfe59ac8f60f8162566b",
+            "620611c72fe698556520df538fba9e78d7321c5307a13d97046f34c06ed603f5",
+        );
+    }
+
+    #[test]
+    fn test_vector_15_rank_cleared() {
+        check_vector(
+            1700000014000,
+            EventKind::RankSet { rank: None },
+            "870150000102030405060708090a0b0c0d0e0f50101112131415161718191a1b1c1d1e1f1b0000018bcfe59eb0f60f81f6",
+            "1f758a1fab0f6b206d6bd679a4bd991901c5d5f5eb8409664eb004efc8937b05",
+        );
+    }
+
+    #[test]
+    fn test_vector_16_score_set_half_precision() {
+        // 1.5 is exact in half precision, so it is written as f16 (0xf9 3e00)
+        check_vector(
+            1700000015000,
+            EventKind::ScoreSet { score: Some(1.5) },
+            "870150000102030405060708090a0b0c0d0e0f50101112131415161718191a1b1c1d1e1f1b0000018bcfe5a298f61081f93e00",
+            "fbface7496d656fd9454e62f95238a817438ceab55fd9f8411c198a24de608d0",
+        );
+    }
+
+    #[test]
+    fn test_vector_16_score_set_double_precision() {
+        // 0.1 needs double precision (0xfb ...)
+        check_vector(
+            1700000016000,
+            EventKind::ScoreSet { score: Some(0.1) },
+            "870150000102030405060708090a0b0c0d0e0f50101112131415161718191a1b1c1d1e1f1b0000018bcfe5a680f61081fb3fb999999999999a",
+            "893c868e66507ddbc842a48dad3a3a2b2329d192e14cce15b4313b1b80bd224c",
+        );
+    }
+
+    #[test]
+    fn test_score_negative_zero_hashes_as_zero() {
+        let issue_id = [0u8; 16];
+        let actor = [1u8; 16];
+        let pos = compute_event_id(
+            &issue_id,
+            &actor,
+            1,
+            None,
+            &EventKind::ScoreSet { score: Some(0.0) },
+        );
+        let neg = compute_event_id(
+            &issue_id,
+            &actor,
+            1,
+            None,
+            &EventKind::ScoreSet { score: Some(-0.0) },
+        );
+        assert_eq!(pos, neg);
     }
 }

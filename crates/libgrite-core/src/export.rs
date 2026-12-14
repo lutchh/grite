@@ -34,6 +34,8 @@ pub struct IssueSummaryJson {
     pub created_ts: u64,
     pub updated_ts: u64,
     pub comment_count: usize,
+    pub rank: Option<String>,
+    pub score: Option<f64>,
 }
 
 impl From<&IssueSummary> for IssueSummaryJson {
@@ -47,6 +49,8 @@ impl From<&IssueSummary> for IssueSummaryJson {
             created_ts: s.created_ts,
             updated_ts: s.updated_ts,
             comment_count: s.comment_count,
+            rank: s.rank.clone(),
+            score: s.score,
         }
     }
 }
@@ -196,6 +200,20 @@ fn event_kind_to_json(kind: &EventKind) -> serde_json::Value {
                 "ProjectContextUpdated": {
                     "key": key,
                     "value": value
+                }
+            })
+        }
+        EventKind::RankSet { rank } => {
+            serde_json::json!({
+                "RankSet": {
+                    "rank": rank
+                }
+            })
+        }
+        EventKind::ScoreSet { score } => {
+            serde_json::json!({
+                "ScoreSet": {
+                    "score": score
                 }
             })
         }
