@@ -121,12 +121,24 @@ Background daemon process.
 ### Sync Path
 
 ```
-1. git fetch refs/grite/*
-2. New WAL entries read
-3. Events inserted into sled
-4. Projections rebuilt
-5. git push refs/grite/* (if pushing)
+1. git fetch refs/grite/wal into refs/grite-remotes/<remote>/wal
+2. Merge into refs/grite/wal (fast-forward, or re-append local-only
+   events on top of the remote head)
+3. New WAL events inserted into sled
+4. Projections rebuilt in canonical order (if anything was new)
+5. git push refs/grite/wal (fast-forward; on rejection fetch, merge, retry)
 ```
+
+See [git-wal.md](git-wal.md#sync) for details.
+
+### Daemon Path
+
+Commands that can be routed through the daemon (`issue`, `db stats`,
+`export`, `rebuild`, `sync`, `snapshot`) run the same code whether the daemon
+handles them or not (`libgrite_cli::exec`). The daemon returns the command's
+`data` payload, warnings and error report over IPC and the CLI renders them
+exactly like a local result, so JSON output and exit codes are identical in
+both modes.
 
 ## Concurrency Model
 

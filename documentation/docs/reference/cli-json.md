@@ -4,7 +4,8 @@ This document defines the JSON output schemas returned by `grite` when `--json` 
 
 ## Response Envelope
 
-All JSON responses use a common envelope:
+All JSON responses use a common envelope. Output and exit codes are identical
+whether a command runs locally (`--no-daemon`) or through the daemon.
 
 ### Success
 
@@ -379,10 +380,21 @@ Source values: `repo_default`, `env`, `flag`, `auto`
 {
   "pulled": true,
   "pushed": true,
-  "wal_head": "abc123...",
-  "remote_wal_head": "abc123..."
+  "pull_events": 2,
+  "pull_wal_head": "abc123...",
+  "push_success": true,
+  "push_rebased": true,
+  "push_events_rebased": 3,
+  "push_attempts": 1,
+  "events_applied": 2,
+  "backfilled": 0,
+  "wal_head": "def456...",
+  "message": "..."
 }
 ```
+
+`grite sync --pull` returns `{success, events, events_applied, events_rebased, wal_head, remote_wal_head, message}`;
+`grite sync --push` returns `{success, rebased, events_rebased, events_pulled, events_applied, backfilled, attempts, wal_head, message}`.
 
 ### grite doctor
 

@@ -5,7 +5,11 @@ is provided. Schemas are versioned independently of the WAL schema.
 
 ## Envelope
 
-All JSON responses use a common envelope:
+All JSON responses use a common envelope. It is byte-for-byte identical
+whether a command runs locally (`--no-daemon`) or through the daemon, and so
+are the exit codes: both modes run the same code and the daemon sends the
+`data` payload or error report back unchanged. Object keys are sorted.
+
 
 ```json
 {
@@ -267,8 +271,54 @@ The JSON blocks below describe the `data` payload inside the envelope.
 {
   "pulled": true,
   "pushed": true,
+  "pull_events": 2,
+  "pull_wal_head": "<git-commit-hash>",
+  "push_success": true,
+  "push_rebased": true,
+  "push_events_rebased": 3,
+  "push_attempts": 1,
+  "events_applied": 2,
+  "backfilled": 0,
   "wal_head": "<git-commit-hash>",
-  "remote_wal_head": "<git-commit-hash>"
+  "message": "..."
+}
+```
+
+- `pull_events`: remote events that were new to the local WAL
+- `push_rebased` / `push_events_rebased`: local-only events re-appended on top of the remote WAL head because both sides had diverged
+- `push_attempts`: WAL push attempts (more than 1 if another clone pushed concurrently)
+- `events_applied`: events newly applied to the local projection
+- `backfilled`: store events copied into an empty WAL before the first push
+
+If the push is still rejected after the bounded retries, the command fails with `conflict` (exit 4).
+
+### `grite sync --pull`
+
+```json
+{
+  "success": true,
+  "events": 2,
+  "events_applied": 2,
+  "events_rebased": 0,
+  "wal_head": "<git-commit-hash>",
+  "remote_wal_head": "<git-commit-hash>",
+  "message": "..."
+}
+```
+
+### `grite sync --push`
+
+```json
+{
+  "success": true,
+  "rebased": true,
+  "events_rebased": 3,
+  "events_pulled": 1,
+  "events_applied": 1,
+  "backfilled": 0,
+  "attempts": 2,
+  "wal_head": "<git-commit-hash>",
+  "message": "..."
 }
 ```
 
@@ -289,9 +339,12 @@ The JSON blocks below describe the `data` payload inside the envelope.
 {
   "wal_head": "<git-commit-hash>",
   "event_count": 1234,
-  "from_snapshot": "refs/grite/snapshots/1700000000000"
+  "from_snapshot": "refs/grite/snapshots/1700000000000",
+  "snapshot_events": 1200
 }
 ```
+
+`from_snapshot` and `snapshot_events` are `null` for a full rebuild.
 
 ### `grite db stats`
 

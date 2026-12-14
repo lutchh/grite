@@ -20,9 +20,9 @@ grite sync
 
 This performs:
 
-1. **Pull**: Fetch `refs/grite/*` from the remote
-2. **Merge**: Apply new events to local database
-3. **Push**: Push local changes to the remote
+1. **Pull**: Fetch the remote WAL and merge it with yours (union of events)
+2. **Apply**: Add the new events to the local database, so `grite issue list` shows them right away
+3. **Push**: Push the merged WAL to the remote
 
 ## Pull Only
 
@@ -32,7 +32,7 @@ To only fetch changes from the remote:
 grite sync --pull
 ```
 
-Use this when you want to see what others have done without pushing your changes.
+Use this when you want to see what others have done without pushing your changes. Pulled issues and comments are visible immediately; no rebuild is needed.
 
 ## Push Only
 
@@ -54,21 +54,23 @@ grite sync --remote upstream
 
 ## Handling Conflicts
 
-### Auto-Rebase
+### Automatic Merge
 
-When a push fails because the remote has newer commits, grite automatically resolves the conflict:
+If you and someone else both added events since your last sync, the two
+WALs have diverged. Grite merges them automatically:
 
-1. Records your local head
-2. Attempts push
-3. If rejected (non-fast-forward), pulls remote changes
-4. Identifies your local-only events
-5. Re-appends your events on top of remote head
-6. Pushes again
+1. Fetches the remote WAL (without touching your local one)
+2. Keeps the remote history as-is and re-appends your local-only events on top of it
+3. Pushes (now a fast-forward)
+4. If someone pushed again in the meantime, repeats from step 1
 
-The output shows when this happens:
+Nothing is ever lost: the result is the union of everyone's events. The
+output shows when this happens:
 
 ```
+Pulled 2 events from origin
 Conflict resolved: rebased 3 local events on top of remote
+Applied 2 new event(s) to the local view
 Pushed to origin
 ```
 
@@ -131,21 +133,29 @@ grite sync --json
   "data": {
     "pulled": true,
     "pushed": true,
-    "wal_head": "abc123...",
-    "remote_wal_head": "abc123..."
+    "pull_events": 2,
+    "pull_wal_head": "abc123...",
+    "push_success": true,
+    "push_rebased": true,
+    "push_events_rebased": 3,
+    "push_attempts": 1,
+    "events_applied": 2,
+    "backfilled": 0,
+    "wal_head": "def456...",
+    "message": "..."
   }
 }
 ```
 
 ## Retry Behavior
 
-When the remote rejects a push:
+When the remote rejects a push because another clone pushed first:
 
-1. Grite automatically retries with exponential backoff
-2. Maximum retries: 3
-3. Backoff: 100ms, 200ms, 400ms
+1. Grite fetches and merges the remote WAL, then pushes again
+2. At most 5 attempts, with exponential backoff (50ms, 100ms, 200ms, ... plus jitter)
 
-If all retries fail, an error is returned with suggestions.
+If all attempts are rejected, sync fails with a `conflict` error (exit code 4).
+Your events are kept in the local WAL; run `grite sync` again.
 
 ## Offline Workflow
 
@@ -201,7 +211,7 @@ fi
 
 **Cause**: Someone else pushed while you were working.
 
-**Solution**: Run `grite sync` (full sync) to pull and auto-rebase.
+**Solution**: Normally handled automatically (merge and retry). If it keeps happening (many clones pushing at once), run `grite sync` again.
 
 ### "Network unreachable"
 

@@ -2,6 +2,11 @@
 
 The daemon (`grite-daemon`) is optional and exists only to improve performance and coordination. Correctness never depends on it.
 
+Routed commands run the same code in the daemon as locally, so their output
+(`--json` envelope, human output, warnings) and exit codes are the same with
+or without the daemon. Commands that rebuild the view (`sync`, `rebuild`) run
+exclusively in the daemon; other commands run concurrently.
+
 ## Quick Start
 
 ```bash

@@ -144,15 +144,18 @@ Snapshots contain consolidated events up to a point. Reading starts from the lat
 ### Fetch (Pull)
 
 ```bash
-git fetch origin refs/grite/wal:refs/grite/wal
+git fetch origin +refs/grite/wal:refs/grite-remotes/origin/wal
 ```
 
-After fetch:
+The remote WAL is fetched into a remote-tracking ref; the local
+`refs/grite/wal` is never overwritten. Then:
 
-1. Local ref updated to remote HEAD
-2. New events read from commits
-3. Events inserted into sled
-4. Projections updated
+1. If the local WAL is behind, fast-forward it to the remote head
+2. If both diverged, re-append the local-only events (deduplicated by
+   `event_id`) in one commit on top of the remote head
+3. Insert the new events into sled
+4. Rebuild projections in canonical order, so every clone with the same
+   events has the same view
 
 ### Push
 
@@ -160,14 +163,12 @@ After fetch:
 git push origin refs/grite/wal:refs/grite/wal
 ```
 
-If rejected (non-fast-forward):
+If rejected (non-fast-forward, another clone pushed first):
 
-1. Fetch remote changes
-2. Identify local-only events (not in remote)
-3. Re-append local events on top of remote HEAD
-4. Push again
+1. Fetch and merge as above
+2. Push again (at most 5 attempts, exponential backoff)
 
-This "rebase" preserves all events from all actors.
+This preserves all events from all actors; remote history is never rewritten.
 
 ## Snapshots
 

@@ -52,18 +52,60 @@ Chunk integrity is verified by `chunk_hash`.
 3. Update `refs/grite/wal` to the new commit.
 4. Push the ref (optional).
 
-If the push is rejected because the remote advanced:
+If the push is rejected because the remote advanced, sync merges the remote
+WAL into the local one and pushes again (see below).
 
-1. Fetch `refs/grite/wal`.
-2. Create a new commit whose parent is the fetched head, containing the same chunk.
-3. Push again (fast-forward only).
-
-History is never rewritten.
+History is never rewritten: neither the remote's nor (except for re-appending
+local-only events on top of the remote head) the local one's.
 
 ## Sync
 
-- Pull: `git fetch <remote> refs/grite/*:refs/grite/*`
-- Push: `git push <remote> refs/grite/*:refs/grite/*`
+`grite sync` = pull, then push. `--pull` and `--push` run one half.
+
+### Pull: fetch and merge
+
+1. Fetch the remote WAL into a remote-tracking ref, never into the local WAL:
+   `+refs/grite/wal:refs/grite-remotes/<remote>/wal`. Snapshot and lock refs
+   are fetched as before (`refs/grite/snapshots/*`, `refs/grite/locks/*`).
+   The tracking namespace lives outside `refs/grite/` so it is never pushed.
+2. Merge the remote head `R` into the local head `L`:
+
+   | Case | Result |
+   |------|--------|
+   | no remote WAL, `R == L`, or `L` already contains `R` | nothing to do |
+   | no local WAL, or `R` contains `L` | fast-forward `refs/grite/wal` to `R` |
+   | diverged | one new commit on top of `R` holding every event reachable from `L` since `merge-base(L, R)` (the whole of `L` if there is none) whose `event_id` is not in `R`, in local append order |
+
+   The result is the union of both event sets. Events are deduplicated by
+   `event_id`. `refs/grite/wal` is moved with a compare-and-swap; if another
+   local process appended in the meantime the merge starts over, so local
+   events are never dropped.
+3. Apply the new events to the local projection (see "Projection" below).
+
+### Push: fast-forward with merge and retry
+
+1. Push `refs/grite/wal:refs/grite/wal` (never forced).
+2. If the remote rejects it (non-fast-forward because another clone pushed
+   first), fetch and merge as above, then push again. Retries are bounded
+   (5 attempts) with exponential backoff and jitter. If every attempt is
+   rejected, sync fails with a `conflict` error (exit code 4); the merged
+   events stay in the local WAL and the next `grite sync` picks up from there.
+3. Snapshot and lock refs are pushed afterwards on a best-effort basis;
+   refusals are reported as warnings.
+
+### Projection
+
+After a pull or push, the local materialized view catches up with the local
+WAL: every WAL event the store does not have is inserted, and if anything
+was new all projections are rebuilt in canonical order
+(`(issue_id, ts_unix_ms, actor, event_id)`, with an issue's `IssueCreated`
+first). The projection therefore depends only on the set of events, not on
+WAL order or arrival order, so every clone that has the same events has the
+same projection. The WAL head that was last projected is recorded in the
+store, so the catch-up only reads the commits that are new since then.
+
+This applies to any event type: sync moves opaque events and the
+projection rules decide what they mean.
 
 ## Snapshots (periodic, no daemon required)
 

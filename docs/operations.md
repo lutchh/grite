@@ -84,29 +84,31 @@ grite sync --push
 grite sync --remote upstream
 ```
 
-- `grite sync --pull` fetches `refs/grite/*` from the remote
-- `grite sync --push` pushes `refs/grite/*` to the remote
+- `grite sync --pull` fetches the remote WAL, merges it into the local WAL and applies the new events to the local view
+- `grite sync --push` pushes the WAL (merging and retrying if the remote moved), then snapshot and lock refs
 - `grite sync` (no flags) does both: pull first, then push
 
-### Auto-rebase on conflict
+Pulled events show up in `grite issue list`/`show` immediately; no rebuild is needed.
 
-When a push is rejected due to non-fast-forward (remote has commits you don't have), grite automatically resolves the conflict:
+### Merging concurrent changes
 
-1. Records local head before attempting push
-2. Attempts push
-3. If rejected, pulls remote changes (local ref now points to remote head)
-4. Identifies events that were local-only (not in remote)
-5. Re-appends local events on top of remote head
-6. Pushes again
+When two clones (humans or agents) append events concurrently, their WALs diverge. Sync merges them instead of failing:
 
-The sync output reports when conflicts were resolved:
+1. Fetch the remote WAL into `refs/grite-remotes/<remote>/wal` (the local `refs/grite/wal` is never overwritten by a fetch)
+2. If the histories diverged, re-append the local-only events (not yet on the remote, deduplicated by `event_id`) in one commit on top of the remote head
+3. Push, which is now a fast-forward
+4. If the push is still rejected (another clone pushed in between), repeat from 1, up to 5 attempts with exponential backoff; after that sync fails with `conflict` (exit 4) and the local events stay safe in the local WAL
+
+The sync output reports when this happened:
 
 ```
+Pulled 2 events from origin
 Conflict resolved: rebased 3 local events on top of remote
+Applied 2 new event(s) to the local view
 Pushed to origin
 ```
 
-This automatic rebase ensures CRDT semantics are preserved - all events from all actors are included in the final WAL.
+The result is the union of all events from all actors; the projection is rebuilt in canonical order so every clone with the same events shows the same state. See [git-wal.md](git-wal.md#sync) for the exact algorithm.
 
 ## Multi-agent concurrency (same repo or remote)
 
@@ -114,11 +116,11 @@ Concurrent agents are supported with a few strict rules:
 
 - WAL appends are safe and monotonic. Locally, `git update-ref` is atomic: if two agents race to advance `refs/grite/wal`, one wins and the other must re-read the new head and append again.
 - The local materialized view must not be shared across processes. `sled` is single-writer and not multi-process safe. Use per-agent data dirs under `.git/grite/actors/<actor_id>/` (recommended).
-- Remote push races are common. On non-fast-forward push rejection, the client must fetch, re-append on the new head, and retry.
+- Remote push races are common. On non-fast-forward push rejection, the client must fetch, merge (re-append local-only events on the new remote head), and retry.
 
 Retry rule (spec-grade):
 
-- On WAL append failure (local race or remote non-fast-forward), the client MUST: read head → create a new append commit on that head → retry push with bounded exponential backoff.
+- On WAL append failure (local race or remote non-fast-forward), the client MUST: read head → create a new append commit on that head → retry push with bounded exponential backoff. `grite sync` makes at most 5 push attempts.
 
 ## Snapshots
 

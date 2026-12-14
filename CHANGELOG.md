@@ -7,6 +7,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- `grite sync --pull` now applies pulled events to the local view. Previously
+  the WAL ref moved but `issue list`/`show` never showed remote events until a
+  snapshot rebuild.
+- `grite sync` no longer fails with a non-fast-forward error when two clones
+  appended events concurrently. Sync fetches the remote WAL into
+  `refs/grite-remotes/<remote>/wal`, merges it with the local WAL (union of
+  events: local-only events are re-appended on top of the remote head) and
+  pushes; rejected pushes are retried after another fetch and merge (at most
+  5 attempts, exponential backoff). Local events are never dropped; if every
+  attempt is rejected, sync fails with `conflict` (exit 4).
+- Commands routed through the daemon now print the same
+  `{schema_version, ok, data}` / `{schema_version, ok, error}` JSON envelope
+  and exit with the same code as local runs. Validation errors are
+  `invalid_args` (exit 2) instead of `internal_error` (exit 1). Both paths
+  now execute the same code (`libgrite_cli::exec`), so `--lock`, event
+  signing, lock-policy checks, `snapshot` and `rebuild --from-snapshot` also
+  behave the same through the daemon.
+- `grite issue dep topo` output order is deterministic.
+- WAL chunks with several events are read back in append order.
+- Rebuilding projections no longer fails when another actor's clock is behind
+  and its event predates the issue's `IssueCreated`.
+
+### Changed
+- IPC schema version 2: responses carry the CLI data payload, error report
+  and warnings; payloads mirror CLI flags. Stop a daemon started by an older
+  `grite` after upgrading (`grite daemon stop`).
+- Sync JSON output gained `events_applied`, `wal_head`, `push_attempts` and
+  related fields (see `docs/cli-json.md`).
+- `grite issue dep add|remove|list` accept unique ID prefixes like other
+  issue commands, and report full IDs.
+- Keys in `--json` output objects are now sorted alphabetically (the same in
+  local and daemon mode).
+
 ## [0.5.1] - 2026-05-04
 
 ## [0.5.1] - 2026-05-04
