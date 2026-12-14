@@ -40,6 +40,34 @@ pub fn insert_and_append(
     Ok(InsertResult { wal_head })
 }
 
+/// Insert several events into the sled store and append them to the Git WAL
+/// as a single commit. A WAL failure is logged but not returned. An empty
+/// slice writes nothing.
+pub fn insert_and_append_all(
+    store: &GriteStore,
+    wal: &WalManager,
+    actor: &ActorId,
+    events: &[Event],
+) -> Result<InsertResult, GriteError> {
+    if events.is_empty() {
+        return Ok(InsertResult { wal_head: None });
+    }
+    for event in events {
+        store.insert_event(event)?;
+    }
+    store.flush()?;
+
+    let wal_head = match wal.append(actor, events) {
+        Ok(oid) => Some(oid.to_string()),
+        Err(e) => {
+            eprintln!("Warning: Failed to append to WAL: {}", e);
+            None
+        }
+    };
+
+    Ok(InsertResult { wal_head })
+}
+
 /// Try to append to WAL without inserting to store
 /// Useful for batch operations or when store is already updated
 #[allow(dead_code)]

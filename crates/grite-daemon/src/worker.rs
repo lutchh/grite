@@ -14,7 +14,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use libgrite_core::config::repo_sled_path;
-use libgrite_core::store::IssueFilter;
+use libgrite_core::rank::{plan_request, validate_score, RankOutput, RankRequest, ScoreOutput};
+use libgrite_core::store::{IssueFilter, IssueSort};
 use libgrite_core::types::ids::{hex_to_id, ActorId};
 use libgrite_core::{GriteError, GriteStore, LockedStore};
 use libgrite_ipc::{DaemonLock, IpcCommand, IpcResponse, Notification};
@@ -322,28 +323,63 @@ fn execute_command_inner(
 
     /// Persist events to both sled store and WAL.
     /// WAL append is best-effort — failures are logged but don't fail the operation.
+    /// Returns the WAL commit id, if the append succeeded.
     fn persist_events(
         store: &LockedStore,
         wal: Option<&WalManager>,
         actor_id: &ActorId,
         events: &[Event],
-    ) -> Result<(), DaemonError> {
+    ) -> Result<Option<String>, DaemonError> {
+        if events.is_empty() {
+            return Ok(None);
+        }
         for event in events {
             store.insert_event(event)?;
         }
         store.flush()?;
 
         if let Some(w) = wal {
-            if let Err(e) = w.append(actor_id, events) {
-                warn!("Failed to append to WAL: {}", e);
+            match w.append(actor_id, events) {
+                Ok(oid) => return Ok(Some(oid.to_string())),
+                Err(e) => warn!("Failed to append to WAL: {}", e),
             }
         }
 
-        Ok(())
+        Ok(None)
+    }
+
+    /// Plan a rank request, write its `RankSet` events, and render the output.
+    fn rank_and_persist(
+        store: &LockedStore,
+        wal: Option<&WalManager>,
+        actor_id: ActorId,
+        request: &RankRequest,
+    ) -> Result<Option<String>, DaemonError> {
+        let changes = plan_request(&store.rank_entries()?, request)?;
+        let ts = current_time_ms();
+        let events: Vec<Event> = changes
+            .iter()
+            .map(|c| {
+                let kind = EventKind::RankSet {
+                    rank: c.rank.clone(),
+                };
+                let event_id = compute_event_id(&c.issue_id, &actor_id, ts, None, &kind);
+                Event::new(event_id, c.issue_id, actor_id, ts, None, kind)
+            })
+            .collect();
+        let event_ids = events.iter().map(|e| id_to_hex(&e.event_id)).collect();
+        let wal_head = persist_events(store, wal, &actor_id, &events)?;
+        let json = serde_json::to_string(&RankOutput::new(&changes, event_ids, wal_head))?;
+        Ok(Some(json))
     }
 
     match command {
-        IpcCommand::IssueList { state, label } => {
+        IpcCommand::IssueList { state, label, sort } => {
+            let sort = sort
+                .as_deref()
+                .map(IssueSort::parse)
+                .transpose()?
+                .unwrap_or_default();
             let filter = IssueFilter {
                 state: state.as_ref().map(|s| match s.as_str() {
                     "open" => IssueState::Open,
@@ -352,7 +388,7 @@ fn execute_command_inner(
                 }),
                 label: label.clone(),
             };
-            let issues = store.list_issues(&filter)?;
+            let issues = store.list_issues_sorted(&filter, sort)?;
             let summaries: Vec<serde_json::Value> = issues
                 .iter()
                 .map(|s| {
@@ -365,10 +401,15 @@ fn execute_command_inner(
                         "created_ts": s.created_ts,
                         "updated_ts": s.updated_ts,
                         "comment_count": s.comment_count,
+                        "rank": s.rank,
+                        "score": s.score,
                     })
                 })
                 .collect();
-            let json = serde_json::to_string(&serde_json::json!({ "issues": summaries }))?;
+            let json = serde_json::to_string(&serde_json::json!({
+                "total": summaries.len(),
+                "issues": summaries,
+            }))?;
             Ok(Some(json))
         }
 
@@ -954,6 +995,61 @@ fn execute_command_inner(
             Ok(Some(json))
         }
 
+        IpcCommand::IssueRank {
+            issue_id,
+            position,
+            target,
+        } => {
+            let issue = store.resolve_issue_id(issue_id)?;
+            let target = target
+                .as_deref()
+                .map(|t| store.resolve_issue_id(t))
+                .transpose()?;
+            let request = RankRequest::from_position(issue, position, target)?;
+            rank_and_persist(store, wal.as_ref(), actor_id_bytes, &request)
+        }
+
+        IpcCommand::IssueRankOrder { issue_ids } => {
+            let ids = issue_ids
+                .iter()
+                .map(|raw| store.resolve_issue_id(raw.trim()))
+                .collect::<Result<Vec<_>, _>>()?;
+            rank_and_persist(
+                store,
+                wal.as_ref(),
+                actor_id_bytes,
+                &RankRequest::Order(ids),
+            )
+        }
+
+        IpcCommand::IssueScore { issue_id, score } => {
+            let score = score.map(validate_score).transpose()?;
+            let id = store.resolve_issue_id(issue_id)?;
+            store.get_issue(&id)?.ok_or_else(|| {
+                DaemonError::Core(GriteError::NotFound(format!(
+                    "Issue {} not found",
+                    issue_id
+                )))
+            })?;
+            let ts = current_time_ms();
+            let kind = EventKind::ScoreSet { score };
+            let event_id = compute_event_id(&id, &actor_id_bytes, ts, None, &kind);
+            let event = Event::new(event_id, id, actor_id_bytes, ts, None, kind);
+            let wal_head = persist_events(
+                store,
+                wal.as_ref(),
+                &actor_id_bytes,
+                std::slice::from_ref(&event),
+            )?;
+            let json = serde_json::to_string(&ScoreOutput {
+                issue_id: id_to_hex(&id),
+                event_id: id_to_hex(&event_id),
+                score,
+                wal_head,
+            })?;
+            Ok(Some(json))
+        }
+
         // DaemonStatus and DaemonStop are handled at the supervisor level
         // in process_request() and never reach the worker.
         IpcCommand::DaemonStatus | IpcCommand::DaemonStop => Err(DaemonError::Core(
@@ -1097,6 +1193,8 @@ fn projection_to_json(p: &libgrite_core::types::issue::IssueProjection) -> serde
         "dependencies": deps,
         "created_ts": p.created_ts,
         "updated_ts": p.updated_ts,
+        "rank": p.rank,
+        "score": p.score,
     })
 }
 

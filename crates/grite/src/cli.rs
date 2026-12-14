@@ -1,4 +1,4 @@
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{ArgGroup, Parser, Subcommand, ValueEnum};
 use std::path::PathBuf;
 
 #[derive(Parser)]
@@ -189,6 +189,10 @@ pub enum IssueCommand {
         /// Filter by label
         #[arg(long)]
         label: Option<String>,
+
+        /// Sort order: created (oldest first) or rank (backlog order)
+        #[arg(long, value_parser = ["created", "rank"])]
+        sort: Option<String>,
     },
 
     /// Show issue details
@@ -277,6 +281,69 @@ pub enum IssueCommand {
     Dep {
         #[command(subcommand)]
         cmd: DepCommand,
+    },
+
+    /// Set an issue's backlog position, or apply an order to a set of issues
+    #[command(group(
+        ArgGroup::new("position")
+            .required(true)
+            .args(["before", "after", "top", "bottom", "clear", "order"])
+    ))]
+    Rank {
+        /// Issue ID to move
+        #[arg(required_unless_present = "order", conflicts_with = "order")]
+        id: Option<String>,
+
+        /// Place directly before this issue
+        #[arg(long)]
+        before: Option<String>,
+
+        /// Place directly after this issue
+        #[arg(long)]
+        after: Option<String>,
+
+        /// Move to the top of the backlog
+        #[arg(long)]
+        top: bool,
+
+        /// Move to the bottom of the ranked backlog
+        #[arg(long)]
+        bottom: bool,
+
+        /// Remove the issue's rank
+        #[arg(long)]
+        clear: bool,
+
+        /// Comma-separated issue IDs, highest priority first. Only these
+        /// issues move, relative to each other, with the fewest moves.
+        #[arg(long, value_delimiter = ',')]
+        order: Vec<String>,
+
+        /// Acquire lock before operation, release after
+        #[arg(long, conflicts_with = "order")]
+        lock: bool,
+    },
+
+    /// Set or clear an issue's numeric score
+    Score {
+        /// Issue ID
+        id: String,
+
+        /// Score (any finite number, e.g. 0.75, -2, 1e-3)
+        #[arg(
+            allow_hyphen_values = true,
+            required_unless_present = "clear",
+            conflicts_with = "clear"
+        )]
+        value: Option<f64>,
+
+        /// Remove the score
+        #[arg(long)]
+        clear: bool,
+
+        /// Acquire lock before operation, release after
+        #[arg(long)]
+        lock: bool,
     },
 }
 

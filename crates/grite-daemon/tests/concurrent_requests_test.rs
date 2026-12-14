@@ -146,6 +146,7 @@ async fn test_single_request_succeeds() {
         IpcCommand::IssueList {
             state: Some("open".to_string()),
             label: None,
+            sort: None,
         },
     );
 
@@ -199,6 +200,7 @@ async fn test_concurrent_requests_all_succeed() {
                 IpcCommand::IssueList {
                     state: Some("open".to_string()),
                     label: None,
+                    sort: None,
                 },
             );
             let elapsed = start.elapsed();

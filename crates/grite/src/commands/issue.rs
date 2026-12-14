@@ -2,12 +2,13 @@ use crate::cli::{
     AssigneeCommand, AttachmentCommand, Cli, IssueCommand, LabelCommand, LinkCommand,
 };
 use crate::context::GriteContext;
-use crate::event_helper::insert_and_append;
+use crate::event_helper::{insert_and_append, insert_and_append_all};
 use crate::output::{format_issue_table, output_success, IssueRow};
 use libgrite_core::{
     hash::compute_event_id,
     lock::LockCheckResult,
-    store::IssueFilter,
+    rank::{plan_request, validate_score, RankOutput, RankRequest, RankTarget, ScoreOutput},
+    store::{IssueFilter, IssueSort},
     types::event::{Event, EventKind, IssueState},
     types::ids::{generate_issue_id, hex_to_id, id_to_hex},
     types::issue::IssueSummary,
@@ -146,6 +147,8 @@ struct IssueSummaryJson {
     created_ts: u64,
     updated_ts: u64,
     comment_count: usize,
+    rank: Option<String>,
+    score: Option<f64>,
 }
 
 impl From<&IssueSummary> for IssueSummaryJson {
@@ -159,6 +162,8 @@ impl From<&IssueSummary> for IssueSummaryJson {
             created_ts: s.created_ts,
             updated_ts: s.updated_ts,
             comment_count: s.comment_count,
+            rank: s.rank.clone(),
+            score: s.score,
         }
     }
 }
@@ -197,7 +202,7 @@ struct IssueStateOutput {
 pub fn run(cli: &Cli, cmd: IssueCommand) -> Result<(), GriteError> {
     match cmd {
         IssueCommand::Create { title, body, label } => run_create(cli, title, body, label),
-        IssueCommand::List { state, label } => run_list(cli, state, label),
+        IssueCommand::List { state, label, sort } => run_list(cli, state, label, sort),
         IssueCommand::Show { id } => run_show(cli, id),
         IssueCommand::Update {
             id,
@@ -213,6 +218,22 @@ pub fn run(cli: &Cli, cmd: IssueCommand) -> Result<(), GriteError> {
         IssueCommand::Link { cmd } => run_link(cli, cmd),
         IssueCommand::Attachment { cmd } => run_attachment(cli, cmd),
         IssueCommand::Dep { cmd } => super::dep::run(cli, cmd),
+        IssueCommand::Rank {
+            id,
+            before,
+            after,
+            top,
+            bottom,
+            clear,
+            order,
+            lock,
+        } => run_rank(cli, id, before, after, top, bottom, clear, order, lock),
+        IssueCommand::Score {
+            id,
+            value,
+            clear: _,
+            lock,
+        } => run_score(cli, id, value, lock),
     }
 }
 
@@ -263,7 +284,17 @@ fn run_create(
     Ok(())
 }
 
-fn run_list(cli: &Cli, state: Option<String>, label: Option<String>) -> Result<(), GriteError> {
+fn run_list(
+    cli: &Cli,
+    state: Option<String>,
+    label: Option<String>,
+    sort: Option<String>,
+) -> Result<(), GriteError> {
+    let sort = sort
+        .as_deref()
+        .map(IssueSort::parse)
+        .transpose()?
+        .unwrap_or_default();
     let ctx = GriteContext::resolve(cli)?;
     let store = ctx.open_store()?;
 
@@ -278,7 +309,7 @@ fn run_list(cli: &Cli, state: Option<String>, label: Option<String>) -> Result<(
         label,
     };
 
-    let issues = store.list_issues(&filter)?;
+    let issues = store.list_issues_sorted(&filter, sort)?;
     let total = issues.len();
     let issue_jsons: Vec<IssueSummaryJson> = issues.iter().map(IssueSummaryJson::from).collect();
 
@@ -749,5 +780,119 @@ fn run_attachment(cli: &Cli, cmd: AttachmentCommand) -> Result<(), GriteError> {
             );
         }
     }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_rank(
+    cli: &Cli,
+    id: Option<String>,
+    before: Option<String>,
+    after: Option<String>,
+    top: bool,
+    bottom: bool,
+    clear: bool,
+    order: Vec<String>,
+    lock: bool,
+) -> Result<(), GriteError> {
+    let ctx = GriteContext::resolve(cli)?;
+    let store = ctx.open_store()?;
+
+    // Resolve IDs and check locks on every issue that may move
+    let (request, _lock_guard) = if !order.is_empty() {
+        let mut ids = Vec::with_capacity(order.len());
+        for raw in &order {
+            let raw = raw.trim();
+            check_issue_lock(cli, &ctx, raw)?;
+            ids.push(store.resolve_issue_id(raw)?);
+        }
+        (RankRequest::Order(ids), None)
+    } else {
+        let id = id.ok_or_else(|| {
+            GriteError::InvalidArgs("an issue ID or --order is required".to_string())
+        })?;
+        let guard = LockGuard::acquire(&ctx, &id, lock)?;
+        if !lock {
+            check_issue_lock(cli, &ctx, &id)?;
+        }
+        let issue = store.resolve_issue_id(&id)?;
+        let resolve = |t: &str| store.resolve_issue_id(t);
+        let request = if clear {
+            RankRequest::Clear { issue }
+        } else {
+            let target = match (&before, &after) {
+                (Some(t), _) => RankTarget::Before(resolve(t)?),
+                (_, Some(t)) => RankTarget::After(resolve(t)?),
+                _ if top => RankTarget::Top,
+                _ if bottom => RankTarget::Bottom,
+                _ => {
+                    return Err(GriteError::InvalidArgs(
+                        "one of --top, --bottom, --before, --after or --clear is required"
+                            .to_string(),
+                    ))
+                }
+            };
+            RankRequest::Move { issue, target }
+        };
+        (request, Some(guard))
+    };
+    let wal = ctx.open_wal()?;
+    let actor = ctx.actor_config.actor_id_bytes()?;
+
+    let changes = plan_request(&store.rank_entries()?, &request)?;
+    let ts = current_ts();
+    let events: Vec<Event> = changes
+        .iter()
+        .map(|c| {
+            let kind = EventKind::RankSet {
+                rank: c.rank.clone(),
+            };
+            let event_id = compute_event_id(&c.issue_id, &actor, ts, None, &kind);
+            ctx.sign_event(Event::new(event_id, c.issue_id, actor, ts, None, kind))
+        })
+        .collect();
+    let event_ids = events.iter().map(|e| id_to_hex(&e.event_id)).collect();
+
+    let result = insert_and_append_all(&store, &wal, &actor, &events)?;
+
+    output_success(cli, RankOutput::new(&changes, event_ids, result.wal_head));
+    Ok(())
+}
+
+fn run_score(cli: &Cli, id: String, value: Option<f64>, lock: bool) -> Result<(), GriteError> {
+    let score = value.map(validate_score).transpose()?;
+
+    let ctx = GriteContext::resolve(cli)?;
+    let _lock_guard = LockGuard::acquire(&ctx, &id, lock)?;
+    if !lock {
+        check_issue_lock(cli, &ctx, &id)?;
+    }
+
+    let store = ctx.open_store()?;
+    let wal = ctx.open_wal()?;
+    let actor = ctx.actor_config.actor_id_bytes()?;
+
+    let issue_id = store.resolve_issue_id(&id)?;
+    store
+        .get_issue(&issue_id)?
+        .ok_or_else(|| GriteError::NotFound(format!("Issue {} not found", id)))?;
+
+    let ts = current_ts();
+    let kind = EventKind::ScoreSet { score };
+    let event_id = compute_event_id(&issue_id, &actor, ts, None, &kind);
+    let event = Event::new(event_id, issue_id, actor, ts, None, kind);
+    let event = ctx.sign_event(event);
+
+    let result = insert_and_append(&store, &wal, &actor, &event)?;
+
+    output_success(
+        cli,
+        ScoreOutput {
+            issue_id: id_to_hex(&issue_id),
+            event_id: id_to_hex(&event_id),
+            score,
+            wal_head: result.wal_head,
+        },
+    );
     Ok(())
 }

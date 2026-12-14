@@ -1,14 +1,15 @@
 use libgrite_core::{
     hash::compute_event_id,
     lock::LockCheckResult,
-    store::IssueFilter,
+    rank::{plan_request, validate_score, RankOutput, RankRequest, ScoreOutput},
+    store::{IssueFilter, IssueSort},
     types::event::{Event, EventKind, IssueState},
     types::ids::{generate_issue_id, id_to_hex},
     GriteError,
 };
 
 use crate::context::GriteContext;
-use crate::event_helper::insert_and_append;
+use crate::event_helper::{insert_and_append, insert_and_append_all};
 use crate::types::*;
 
 fn current_ts() -> u64 {
@@ -134,7 +135,13 @@ pub fn issue_list(
         label: opts.label.clone(),
     };
 
-    let issues = store.list_issues(&filter)?;
+    let sort = opts
+        .sort
+        .as_deref()
+        .map(IssueSort::parse)
+        .transpose()?
+        .unwrap_or_default();
+    let issues = store.list_issues_sorted(&filter, sort)?;
 
     Ok(IssueListResult { issues })
 }
@@ -450,5 +457,95 @@ pub fn issue_attach(
     Ok(IssueAttachResult {
         issue_id: id_to_hex(&issue_id),
         event_id: id_to_hex(&event_id),
+    })
+}
+
+/// Write the `RankSet` events for a rank request.
+fn persist_rank(
+    ctx: &GriteContext,
+    store: &libgrite_core::GriteStore,
+    request: &RankRequest,
+) -> Result<RankOutput, GriteError> {
+    let wal = ctx.open_wal()?;
+    let actor = ctx.actor_config.actor_id_bytes()?;
+
+    let changes = plan_request(&store.rank_entries()?, request)?;
+    let ts = current_ts();
+    let events: Vec<Event> = changes
+        .iter()
+        .map(|c| {
+            let kind = EventKind::RankSet {
+                rank: c.rank.clone(),
+            };
+            let event_id = compute_event_id(&c.issue_id, &actor, ts, None, &kind);
+            ctx.sign_event(Event::new(event_id, c.issue_id, actor, ts, None, kind))
+        })
+        .collect();
+    let event_ids = events.iter().map(|e| id_to_hex(&e.event_id)).collect();
+    let result = insert_and_append_all(store, &wal, &actor, &events)?;
+    Ok(RankOutput::new(&changes, event_ids, result.wal_head))
+}
+
+/// Move one issue in the backlog (top, bottom, before/after another issue),
+/// or clear its rank.
+pub fn issue_rank(
+    ctx: &GriteContext,
+    opts: &IssueRankOptions,
+) -> Result<IssueRankResult, GriteError> {
+    let _guard = LockGuard::acquire(ctx, &opts.issue_id, opts.acquire_lock)?;
+    let store = ctx.open_store()?;
+    let issue = store.resolve_issue_id(&opts.issue_id)?;
+    let target = opts
+        .target
+        .as_deref()
+        .map(|t| store.resolve_issue_id(t))
+        .transpose()?;
+    let request = RankRequest::from_position(issue, &opts.position, target)?;
+    persist_rank(ctx, &store, &request)
+}
+
+/// Apply an order (highest priority first) to a set of issues. Only those
+/// issues move, relative to each other, using the fewest `RankSet` events.
+pub fn issue_rank_order(
+    ctx: &GriteContext,
+    opts: &IssueRankOrderOptions,
+) -> Result<IssueRankResult, GriteError> {
+    let store = ctx.open_store()?;
+    let ids = opts
+        .issue_ids
+        .iter()
+        .map(|raw| store.resolve_issue_id(raw.trim()))
+        .collect::<Result<Vec<_>, _>>()?;
+    persist_rank(ctx, &store, &RankRequest::Order(ids))
+}
+
+/// Set or clear an issue's score.
+pub fn issue_score(
+    ctx: &GriteContext,
+    opts: &IssueScoreOptions,
+) -> Result<IssueScoreResult, GriteError> {
+    let score = opts.score.map(validate_score).transpose()?;
+    let _guard = LockGuard::acquire(ctx, &opts.issue_id, opts.acquire_lock)?;
+
+    let store = ctx.open_store()?;
+    let wal = ctx.open_wal()?;
+    let actor = ctx.actor_config.actor_id_bytes()?;
+
+    let issue_id = store.resolve_issue_id(&opts.issue_id)?;
+    store
+        .get_issue(&issue_id)?
+        .ok_or_else(|| GriteError::NotFound(format!("Issue {} not found", opts.issue_id)))?;
+
+    let ts = current_ts();
+    let kind = EventKind::ScoreSet { score };
+    let event_id = compute_event_id(&issue_id, &actor, ts, None, &kind);
+    let event = ctx.sign_event(Event::new(event_id, issue_id, actor, ts, None, kind));
+    let result = insert_and_append(&store, &wal, &actor, &event)?;
+
+    Ok(ScoreOutput {
+        issue_id: id_to_hex(&issue_id),
+        event_id: id_to_hex(&event_id),
+        score,
+        wal_head: result.wal_head,
     })
 }

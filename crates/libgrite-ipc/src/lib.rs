@@ -20,7 +20,10 @@ pub use messages::{IpcCommand, IpcErrorPayload, IpcRequest, IpcResponse};
 pub use notifications::Notification;
 
 /// Current IPC schema version
-pub const IPC_SCHEMA_VERSION: u32 = 1;
+///
+/// Version 2 added `IssueRank`, `IssueRankOrder`, `IssueScore` and the `sort`
+/// field of `IssueList`.
+pub const IPC_SCHEMA_VERSION: u32 = 2;
 
 /// Default request timeout in milliseconds
 pub const DEFAULT_TIMEOUT_MS: u64 = 10_000;

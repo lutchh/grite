@@ -46,6 +46,8 @@ pub struct IssueCreateResult {
 pub struct IssueListOptions {
     pub state: Option<String>,
     pub label: Option<String>,
+    /// `created` (default) or `rank` (backlog order)
+    pub sort: Option<String>,
 }
 
 /// Result of listing issues.
@@ -53,6 +55,39 @@ pub struct IssueListOptions {
 pub struct IssueListResult {
     pub issues: Vec<libgrite_core::IssueSummary>,
 }
+
+/// Options for moving one issue in the backlog.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct IssueRankOptions {
+    pub issue_id: String,
+    /// `top`, `bottom`, `before`, `after` or `clear`
+    pub position: String,
+    /// Issue to rank against, for `before` and `after`
+    pub target: Option<String>,
+    pub acquire_lock: bool,
+}
+
+/// Options for applying an order to a set of issues.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct IssueRankOrderOptions {
+    /// Issue IDs, highest priority first
+    pub issue_ids: Vec<String>,
+}
+
+/// Result of a rank operation (same shape as `grite issue rank --json`).
+pub type IssueRankResult = libgrite_core::rank::RankOutput;
+
+/// Options for setting or clearing an issue's score.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct IssueScoreOptions {
+    pub issue_id: String,
+    /// New score, or `None` to clear
+    pub score: Option<f64>,
+    pub acquire_lock: bool,
+}
+
+/// Result of a score operation (same shape as `grite issue score --json`).
+pub type IssueScoreResult = libgrite_core::rank::ScoreOutput;
 
 /// Options for showing an issue.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

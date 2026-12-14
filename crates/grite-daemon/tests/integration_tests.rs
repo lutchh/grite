@@ -154,6 +154,7 @@ fn test_ipc_message_roundtrip() {
         IpcCommand::IssueList {
             state: Some("open".to_string()),
             label: None,
+            sort: None,
         },
     );
 
