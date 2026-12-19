@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- Linked git worktrees of one clone no longer share one actor. Each linked
+  worktree keeps its own default actor in `.git/worktrees/<name>/grite/config.toml`,
+  created by the first grite command there or by `grite init`, so leases taken
+  in one worktree conflict with another worktree's. `grite actor use` in a
+  worktree changes only that worktree's default, and `grite init` keeps the
+  existing repo config fields when it sets a default (#27, finding 1).
+
 ## [0.5.4] - 2026-12-18
 
 ### Added

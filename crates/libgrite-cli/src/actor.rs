@@ -110,11 +110,14 @@ pub fn actor_use(opts: &ActorUseOptions) -> Result<(), GriteError> {
     let data_dir = actor_dir(&git_dir, &opts.id);
     let _config = load_actor_config(&data_dir)?;
 
-    // Update repo config
-    let mut repo_config = load_repo_config(&git_dir)?.unwrap_or_default();
+    // Update the default: the linked worktree's own config in a worktree,
+    // otherwise the repository's.
+    let worktree_dir = GriteContext::find_worktree_git_dir()?;
+    let config_dir = worktree_dir.as_deref().unwrap_or(&git_dir);
+    let mut repo_config = load_repo_config(config_dir)?.unwrap_or_default();
     repo_config.default_actor = Some(opts.id.clone());
 
-    save_repo_config(&git_dir, &repo_config)?;
+    save_repo_config(config_dir, &repo_config)?;
 
     Ok(())
 }

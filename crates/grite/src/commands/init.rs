@@ -5,7 +5,7 @@ use crate::output::{output_success, print_human};
 use libgrite_core::{
     config::{
         actor_dir, load_actor_config, load_repo_config, repo_sled_path, save_actor_config,
-        save_repo_config, RepoConfig,
+        save_repo_config,
     },
     types::actor::ActorConfig,
     types::ids::{generate_actor_id, id_to_hex},
@@ -51,7 +51,12 @@ impl AgentsMdAction {
 pub fn run(cli: &Cli, no_agents_md: bool) -> Result<(), GriteError> {
     let git_dir = GriteContext::find_git_dir()?;
 
-    let (actor_id_hex, data_dir, is_new) = match find_existing_actor(&git_dir) {
+    // A linked worktree keeps its own default actor in its private git dir,
+    // so agents in separate worktrees of one clone get separate identities.
+    let worktree_dir = GriteContext::find_worktree_git_dir()?;
+    let config_dir = worktree_dir.as_deref().unwrap_or(&git_dir);
+
+    let (actor_id_hex, data_dir, is_new) = match find_existing_actor(&git_dir, config_dir) {
         Some(existing_id) => {
             let data_dir = actor_dir(&git_dir, &existing_id);
             (existing_id, data_dir, false)
@@ -64,21 +69,22 @@ pub fn run(cli: &Cli, no_agents_md: bool) -> Result<(), GriteError> {
             let actor_config = ActorConfig::new(actor_id, None);
             save_actor_config(&data_dir, &actor_config)?;
 
-            // Initialize empty sled database with lock
+            // Initialize an empty sled database if the repository has none yet
+            // (a worktree of an initialized clone shares the existing one).
             let sled_path = repo_sled_path(&git_dir);
-            let _store = GriteStore::open_locked(&sled_path)?;
+            if !sled_path.exists() {
+                let _store = GriteStore::open_locked(&sled_path)?;
+            }
 
-            let repo_config = RepoConfig {
-                default_actor: Some(actor_id_hex.clone()),
-                ..Default::default()
-            };
-            save_repo_config(&git_dir, &repo_config)?;
+            let mut repo_config = load_repo_config(config_dir)?.unwrap_or_default();
+            repo_config.default_actor = Some(actor_id_hex.clone());
+            save_repo_config(config_dir, &repo_config)?;
 
             (actor_id_hex, data_dir, true)
         }
     };
 
-    let repo_config_path = git_dir.join("grite").join("config.toml");
+    let repo_config_path = config_dir.join("grite").join("config.toml");
 
     // Handle AGENTS.md
     let (agents_md_path, agents_md_action) = if no_agents_md {
@@ -130,10 +136,11 @@ pub fn run(cli: &Cli, no_agents_md: bool) -> Result<(), GriteError> {
 }
 
 /// Return the existing default actor ID if one is already configured and its
-/// directory is present with a readable config. Returns None if no valid default
+/// directory is present with a readable config. `config_dir` is the linked
+/// worktree's git dir in a worktree, otherwise the shared git dir. Returns None if no valid default
 /// actor exists, in which case the caller should provision a new one.
-fn find_existing_actor(git_dir: &Path) -> Option<String> {
-    let repo_config = load_repo_config(git_dir).ok()??;
+fn find_existing_actor(git_dir: &Path, config_dir: &Path) -> Option<String> {
+    let repo_config = load_repo_config(config_dir).ok()??;
     let actor_id = repo_config.default_actor?;
     let data_dir = actor_dir(git_dir, &actor_id);
     load_actor_config(&data_dir).ok()?;

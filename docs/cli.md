@@ -75,7 +75,7 @@ Grite fully supports git worktrees. When running grite commands from within a wo
 - **Shared data**: Issues, events, locks, and context are stored in the main repository's `.git/grite/` directory and shared across all worktrees
 - **Shared refs**: The WAL (`refs/grite/wal`), locks (`refs/grite/locks/*`), and snapshots are stored in the main repository
 - **Context indexing**: `grite context index` indexes files in the current worktree's working directory using `git ls-files`
-- **Actor isolation**: Each worktree can use the same or different actors; actors are shared across worktrees
+- **Actor isolation**: Each linked worktree has its own default actor, kept in its private git directory (`.git/worktrees/<name>/grite/config.toml`). The first grite command in a new worktree (or `grite init` there) creates it, so agents in separate worktrees are separate actors and their leases conflict. Actor directories themselves live in the shared `.git/grite/actors/`, so `--actor <id>` and `grite actor use <id>` can pick any of them; `grite actor use` in a worktree changes only that worktree's default
 
 This enables multi-agent workflows where each agent works on a different branch in its own worktree while sharing the same issue state.
 
@@ -116,8 +116,10 @@ Actor context for a command is resolved in this order:
 
 1. `--data-dir` or `GRITE_HOME`
 2. `--actor <id>` (resolves to `.git/grite/actors/<id>/`)
-3. Repo default in `.git/grite/config.toml` (set by `grite actor use`)
-4. Auto-init a new actor if none exists
+3. In a linked worktree: the worktree's default in `.git/worktrees/<name>/grite/config.toml`,
+   or a new actor created for the worktree if it has none (`source` is `worktree_default` or `auto`)
+4. Repo default in `.git/grite/config.toml` (set by `grite actor use` in the main checkout)
+5. Auto-init a new actor if none exists
 
 ## Export
 

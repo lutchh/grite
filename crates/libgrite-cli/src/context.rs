@@ -23,6 +23,8 @@ pub enum ActorSource {
     DataDir,
     Flag,
     RepoDefault,
+    /// The linked worktree's own default actor
+    WorktreeDefault,
     Auto,
 }
 
@@ -32,6 +34,7 @@ impl ActorSource {
             ActorSource::DataDir => "env",
             ActorSource::Flag => "flag",
             ActorSource::RepoDefault => "repo_default",
+            ActorSource::WorktreeDefault => "worktree_default",
             ActorSource::Auto => "auto",
         }
     }
@@ -101,6 +104,27 @@ impl GriteContext {
         Ok(repo.commondir().to_path_buf())
     }
 
+    /// The private git directory of the linked worktree containing `path`
+    /// (`.git/worktrees/<name>`), or `None` in the main checkout.
+    ///
+    /// Each linked worktree keeps its own default actor in
+    /// `<worktree git dir>/grite/config.toml`, so agents working in separate
+    /// worktrees of one clone get separate identities and separate leases.
+    pub fn find_worktree_git_dir_at(path: impl AsRef<Path>) -> Result<Option<PathBuf>, GriteError> {
+        let repo = Repository::discover(path.as_ref()).map_err(|_| {
+            GriteError::NotFound("Not a git repository (or any parent)".to_string())
+        })?;
+        if repo.path() == repo.commondir() {
+            return Ok(None);
+        }
+        Ok(Some(repo.path().to_path_buf()))
+    }
+
+    /// [`Self::find_worktree_git_dir_at`] for the current directory.
+    pub fn find_worktree_git_dir() -> Result<Option<PathBuf>, GriteError> {
+        Self::find_worktree_git_dir_at(std::env::current_dir()?)
+    }
+
     /// Check if we're currently in a git worktree (not the main repo).
     #[cfg(test)]
     pub fn is_worktree() -> Result<bool, GriteError> {
@@ -157,7 +181,42 @@ impl GriteContext {
             });
         }
 
-        // 3. Check repo default
+        // 3. In a linked worktree, the worktree's own default actor. A
+        //    worktree without one gets a new actor here, rather than sharing
+        //    the main checkout's identity (and its leases).
+        if let Some(worktree_dir) = Self::find_worktree_git_dir()? {
+            if let Some(default_actor) =
+                load_repo_config(&worktree_dir)?.and_then(|c| c.default_actor)
+            {
+                let data_dir = actor_dir(&git_dir, &default_actor);
+                if let Ok(config) = load_actor_config(&data_dir) {
+                    return Ok(Self {
+                        git_dir,
+                        actor_id: config.actor_id.clone(),
+                        actor_config: config,
+                        data_dir,
+                        source: ActorSource::WorktreeDefault,
+                    });
+                }
+            }
+            let (actor_id, data_dir, config) = create_actor(&git_dir)?;
+            save_repo_config(
+                &worktree_dir,
+                &RepoConfig {
+                    default_actor: Some(actor_id.clone()),
+                    ..Default::default()
+                },
+            )?;
+            return Ok(Self {
+                git_dir,
+                actor_id,
+                actor_config: config,
+                data_dir,
+                source: ActorSource::Auto,
+            });
+        }
+
+        // 4. Check repo default
         if let Some(repo_config) = load_repo_config(&git_dir)? {
             if let Some(ref default_actor) = repo_config.default_actor {
                 let data_dir = actor_dir(&git_dir, default_actor);
@@ -173,7 +232,7 @@ impl GriteContext {
             }
         }
 
-        // 4. Check if any actors exist
+        // 5. Check if any actors exist
         let actors = list_actors(&git_dir)?;
         if let Some(first_actor) = actors.first() {
             let data_dir = actor_dir(&git_dir, &first_actor.actor_id);
@@ -325,6 +384,17 @@ impl GriteContext {
             Err(_) => ExecutionMode::Local,
         }
     }
+}
+
+/// Create a new actor under the shared grite directory and return its hex id,
+/// data directory and config.
+fn create_actor(git_dir: &Path) -> Result<(String, PathBuf, ActorConfig), GriteError> {
+    let actor_id = generate_actor_id();
+    let actor_id_hex = id_to_hex(&actor_id);
+    let data_dir = actor_dir(git_dir, &actor_id_hex);
+    let config = ActorConfig::new(actor_id, None);
+    save_actor_config(&data_dir, &config)?;
+    Ok((actor_id_hex, data_dir, config))
 }
 
 #[cfg(test)]

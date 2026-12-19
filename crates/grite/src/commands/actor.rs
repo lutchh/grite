@@ -214,12 +214,15 @@ fn run_use(cli: &Cli, id: String) -> Result<(), GriteError> {
     let data_dir = actor_dir(&git_dir, &id);
     let _config = load_actor_config(&data_dir)?;
 
-    // Update repo config
-    let mut repo_config = load_repo_config(&git_dir)?.unwrap_or_default();
+    // Update the default: the linked worktree's own config in a worktree,
+    // otherwise the repository's.
+    let worktree_dir = GriteContext::find_worktree_git_dir()?;
+    let config_dir = worktree_dir.as_deref().unwrap_or(&git_dir);
+    let mut repo_config = load_repo_config(config_dir)?.unwrap_or_default();
     repo_config.default_actor = Some(id.clone());
 
-    let repo_config_path = git_dir.join("grite").join("config.toml");
-    save_repo_config(&git_dir, &repo_config)?;
+    let repo_config_path = config_dir.join("grite").join("config.toml");
+    save_repo_config(config_dir, &repo_config)?;
 
     output_success(
         cli,
