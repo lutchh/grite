@@ -113,6 +113,9 @@ pub fn should_route_through_daemon(cmd: &crate::cli::Command) -> bool {
         // Install-skill is local-only
         Command::InstallSkill { .. } => false,
 
+        // Import is a local batch workflow: it reads local files or runs `git bug`
+        Command::Import { .. } => false,
+
         // All issue commands (including dep) route through daemon
         Command::Issue { .. } => true,
         Command::Export { .. } => true,
@@ -155,7 +158,8 @@ pub fn cli_to_ipc_command(cmd: &crate::cli::Command) -> Option<IpcCommand> {
         | Command::Daemon { .. }
         | Command::Lock { .. }
         | Command::Doctor { .. }
-        | Command::InstallSkill { .. } => None,
+        | Command::InstallSkill { .. }
+        | Command::Import { .. } => None,
         #[cfg(feature = "context")]
         Command::Context { .. } => None,
     }

@@ -4,6 +4,7 @@ pub mod context;
 pub mod daemon;
 pub mod db;
 pub mod doctor;
+pub mod import;
 pub mod init;
 pub mod install_skill;
 pub mod lock;

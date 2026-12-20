@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `grite import git-bug`: one-way import of git-bug issues, comments, labels and status from `git bug ... --format json` output.
+
 ## [0.5.4] - 2026-12-18
 
 ### Added

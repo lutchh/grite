@@ -1,0 +1,75 @@
+{
+  "id": "6f0d1c2a3b4e5f60718293a4b5c6d7e8f9012345",
+  "human_id": "6f0d1c2",
+  "create_time": {
+    "timestamp": 1700000000,
+    "time": "2023-11-14T22:13:20Z"
+  },
+  "edit_time": {
+    "timestamp": 1700000100,
+    "time": "2023-11-14T22:15:00Z"
+  },
+  "status": "open",
+  "labels": [
+    "bug"
+  ],
+  "title": "Crash when opening a file without read permissions",
+  "author": {
+    "id": "1111111111111111111111111111111111111111",
+    "human_id": "1111111",
+    "name": "Alice",
+    "login": "alice"
+  },
+  "actors": [
+    {
+      "id": "1111111111111111111111111111111111111111",
+      "human_id": "1111111",
+      "name": "Alice",
+      "login": "alice"
+    },
+    {
+      "id": "2222222222222222222222222222222222222222",
+      "human_id": "2222222",
+      "name": "Bob",
+      "login": "bob"
+    }
+  ],
+  "participants": [
+    {
+      "id": "1111111111111111111111111111111111111111",
+      "human_id": "1111111",
+      "name": "Alice",
+      "login": "alice"
+    },
+    {
+      "id": "2222222222222222222222222222222222222222",
+      "human_id": "2222222",
+      "name": "Bob",
+      "login": "bob"
+    }
+  ],
+  "comments": [
+    {
+      "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "human_id": "aaaaaaa",
+      "author": {
+        "id": "1111111111111111111111111111111111111111",
+        "human_id": "1111111",
+        "name": "Alice",
+        "login": "alice"
+      },
+      "message": "Steps to reproduce:\n1. Run `grite` in a directory with a mode-000 file.\n2. Observe the crash."
+    },
+    {
+      "id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "human_id": "bbbbbbb",
+      "author": {
+        "id": "2222222222222222222222222222222222222222",
+        "human_id": "2222222",
+        "name": "Bob",
+        "login": "bob"
+      },
+      "message": "I can reproduce this on Linux."
+    }
+  ]
+}

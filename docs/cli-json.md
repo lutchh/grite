@@ -425,6 +425,21 @@ If the push is still rejected after the bounded retries, the command fails with 
 }
 ```
 
+### `grite import git-bug`
+
+```json
+{ "created": 2, "skipped": 1, "errors": 0 }
+```
+
+`created` is the number of issues created, `skipped` the number of bugs whose
+idempotency label (`git-bug:<id>`) already exists, and `errors` the number of
+bugs that failed. A per-bug error is reported as a warning on stderr and does
+not stop the remaining bugs.
+
+With `--dry-run` nothing is written and the payload also includes
+`"dry_run": true` and `"would_create": <n>`. Import runs locally, not through
+the daemon.
+
 ### `grite export`
 
 ```json

@@ -1,0 +1,50 @@
+{
+  "id": "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678",
+  "human_id": "a1b2c3d",
+  "create_time": {
+    "timestamp": 1700000200,
+    "time": "2023-11-14T22:16:40Z"
+  },
+  "edit_time": {
+    "timestamp": 1700000300,
+    "time": "2023-11-14T22:18:20Z"
+  },
+  "status": "closed",
+  "labels": [],
+  "title": "Add dark mode to the TUI",
+  "author": {
+    "id": "1111111111111111111111111111111111111111",
+    "human_id": "1111111",
+    "name": "Alice",
+    "login": "alice"
+  },
+  "actors": [
+    {
+      "id": "1111111111111111111111111111111111111111",
+      "human_id": "1111111",
+      "name": "Alice",
+      "login": "alice"
+    }
+  ],
+  "participants": [
+    {
+      "id": "1111111111111111111111111111111111111111",
+      "human_id": "1111111",
+      "name": "Alice",
+      "login": "alice"
+    }
+  ],
+  "comments": [
+    {
+      "id": "cccccccccccccccccccccccccccccccccccccccc",
+      "human_id": "ccccccc",
+      "author": {
+        "id": "1111111111111111111111111111111111111111",
+        "human_id": "1111111",
+        "name": "Alice",
+        "login": "alice"
+      },
+      "message": "It would be nice to have a dark theme."
+    }
+  ]
+}

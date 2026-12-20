@@ -48,6 +48,7 @@ fn run_command(cli: &Cli) -> Result<(), ErrorReport> {
         Command::InstallSkill { global, force } => {
             commands::install_skill::run(cli, *global, *force)
         }
+        Command::Import { cmd } => commands::import::run(cli, cmd.clone()),
         Command::Issue { .. }
         | Command::Export { .. }
         | Command::Rebuild { .. }

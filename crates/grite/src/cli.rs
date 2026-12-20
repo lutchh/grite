@@ -66,6 +66,12 @@ pub enum Command {
         since: Option<String>,
     },
 
+    /// Import issues from external trackers
+    Import {
+        #[command(subcommand)]
+        cmd: ImportCommand,
+    },
+
     /// Rebuild local database from events
     Rebuild {
         /// Use latest snapshot as base (faster for large repos)
@@ -496,6 +502,30 @@ pub enum SnapshotCommand {
 pub enum ExportFormat {
     Json,
     Md,
+}
+
+#[derive(Clone, Subcommand)]
+pub enum ImportCommand {
+    /// Import issues from git-bug JSON output
+    #[command(group(
+        ArgGroup::new("source")
+            .required(true)
+            .multiple(false)
+            .args(["input", "from_repo"])
+    ))]
+    GitBug {
+        /// JSON file with an array of bug snapshots, or a directory of <id>.json files
+        #[arg(long, value_name = "PATH")]
+        input: Option<PathBuf>,
+
+        /// Read bugs from `git bug` in the current repository
+        #[arg(long)]
+        from_repo: bool,
+
+        /// Print what would be imported without creating issues
+        #[arg(long)]
+        dry_run: bool,
+    },
 }
 
 #[derive(Clone, Subcommand)]

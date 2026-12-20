@@ -43,6 +43,7 @@
 - `grite doctor [--fix] [--json]`
 - `grite rebuild [--from-snapshot]`
 - `grite db stats [--json]`
+- `grite import git-bug --input <dir-or-file> | --from-repo [--dry-run]`
 - `grite export --format md|json`
 - `grite snapshot`
 - `grite snapshot gc`
@@ -118,6 +119,21 @@ Actor context for a command is resolved in this order:
 2. `--actor <id>` (resolves to `.git/grite/actors/<id>/`)
 3. Repo default in `.git/grite/config.toml` (set by `grite actor use`)
 4. Auto-init a new actor if none exists
+
+## Import
+
+`grite import git-bug` is a one-way importer for git-bug issues, comments, labels
+and status. It runs locally (not through the daemon). See
+[Migrating from git-bug](migrating-from-git-bug.md) for the export one-liner and
+the full list of what is and is not imported.
+
+- `--input <dir-or-file>` reads a JSON array of `git bug bug show <id> --format json`
+  snapshots, or a directory of `<id>.json` files
+- `--from-repo` runs `git bug bug --format json` and
+  `git bug bug show <id> --format json` in the current repository
+- `--dry-run` prints what would be created without writing anything
+- `--json` reports `{created, skipped, errors}` counts (dry run also reports
+  `dry_run` and `would_create`)
 
 ## Export
 
